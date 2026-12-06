@@ -494,7 +494,8 @@
   let duckBy = 1;
   // Гімн переможця притишує радіо своїм множником (до 20 %): Посиденьки й гімн не перетирають одне одному duckBy.
   let duckAnthem = 1;
-  // Кліп мему на розкритті «Мемології» (memy.js) притишує радіо так само, як гімн: window.HRadioDuck(true/false).
+  // Кліп мему на розкритті «Мемології» (memy.js) і голос Глека на табло Падельні притишують радіо так само, як гімн:
+  // window.HRadioDuck(on, хто).
   let duckGame = 1;
   let anthemEl = null;            // один Audio на весь сайт — для гімнів за столом і прослуховування в Лавці
   let anth = null;                // що звучить зараз: { a, preview, onEnd, timer } або null
@@ -534,6 +535,7 @@
   vol.addEventListener('wheel', paintVolIcon);
   paintVolIcon();
   let playState = 'idle'; // idle | connecting | live
+  let radioHook = null;   // хто ще стежить за станом ефіру (кнопка 📻 на табло Падельні в рамці)
   /// Кнопка — лише значок (записка #56: «В ефірі · Вирубити» з'їдав назву треку в шапці); слова — у підказці.
   /// Кнопок кілька, стан один: ▶ у капсулі шапки (#playBtn) і великі ▶ (.bigplay) у панелі «В ефірі» та на головній —
   /// на телефоні саме вони головні, бо міні-плеєр там сховано. Панелі перемальовуються з кожним треком, тож
@@ -549,6 +551,7 @@
     paint($('playBtn'), '');
 
     document.querySelectorAll('.bigplay').forEach((big) => paint(big, 'bigplay '));
+    if (radioHook) radioHook();
   }
   // сервер записує, хто слухав кожен трек (вкладка «Рейтинг»); ETS2 і VLC він бачить лише числом у потоці
   let listening = false;
@@ -1705,7 +1708,22 @@
   }
   /// Радіо — на повзунок з усіма притишеннями (Посиденьки × гімн).
   const radioVolume = () => { audio.volume = posToVol(+vol.value) * duckBy * duckAnthem * duckGame; };
-  window.HRadioDuck = (on) => { duckGame = on ? ANTHEM_DUCK : 1; radioVolume(); };
+  /// Притишення від ігор: кожне джерело окремо (who — 'game' для мемів, 'padel' для Глека), тож одне не відпустить
+  /// радіо, поки говорить інше. Вниз — за 0,2 с, назад — за 0,7 с: не стрибком. iOS гучність не дає — там без змін.
+  const gameDucks = new Set();
+  let duckFade = 0;
+  window.HRadioDuck = (on, who = 'game') => {
+    if (on) gameDucks.add(who); else gameDucks.delete(who);
+    const to = gameDucks.size ? ANTHEM_DUCK : 1, from = duckGame, t0 = Date.now(), ms = to < from ? 200 : 700;
+    clearInterval(duckFade); duckFade = 0;
+    if (to === from) return;
+    duckFade = setInterval(() => {
+      const k = Math.min(1, (Date.now() - t0) / ms);
+      duckGame = from + (to - from) * k;
+      radioVolume();
+      if (k >= 1) { clearInterval(duckFade); duckFade = 0; }
+    }, 40);
+  };
   /// a — { url, title?, emoji?, nick? }; opt.preview — людина тисне ▶ сама (вимикач гімнів тоді не діє),
   /// opt.from/opt.len — грати лише шматок (прослуховування свого файла до завантаження; дзвінок — перші 4 с),
   /// opt.fade — шматок у кінці м'яко згасає (дзвінок), opt.ring — це дзвінок заклику: він не перебиває того, що звучить,
@@ -2925,11 +2943,12 @@
   // /padel/ — окрема сторінка, і перехід на неї вивантажував головну разом із плеєром: радіо замовкало. Тепер #padel
   // відкриває її в рамці поверх усього, а головна (ефір, балачки, хаб) живе під нею. Адреса Падельні (#board,
   // #tour/t3…) їде в нашу як #padel/tour/t3 — F5 повертає туди ж; «←» і посилання на головну закривають рамку.
-  let padelFrame = null, padelBack = '#games';
+  let padelFrame = null, padelBack = '#games', padelDuckT = 0;
   function padelView(on, tail) {
     document.body.classList.toggle('padel-open', on);
     if (!on) {
       if (padelFrame) { padelFrame.remove(); padelFrame = null; }
+      padelUnduck();   // закрили посеред фрази Глека — «годі» вже не прийде
       return;
     }
     const hash = tail ? '#' + tail : '';
@@ -2945,6 +2964,7 @@
     f.allow = 'fullscreen; screen-wake-lock; autoplay; bluetooth';   // bluetooth — брелоки-пульти табло
     f.src = '/padel/' + hash;
     f.addEventListener('load', () => {
+      padelUnduck();   // Падельня перезавантажилась (новий випуск) — стара фраза Глека вже не звучить
       let path = '';
       try { path = f.contentWindow.location.pathname; } catch { /* */ }
       // Рамка таки пішла з Падельні (посилання, яке padel.js не перехопив) — не тримаємо в ній другу головну
@@ -2962,8 +2982,24 @@
       if (location.hash !== h) history.replaceState(null, '', h);
     } else if (d.padel === 'leave') {
       go(d.hash && d.hash !== '#' && !d.hash.startsWith('#padel') ? d.hash : padelBack);
+    } else if (d.padel === 'duck') {
+      // 🎙 Глек на табло говорить — радіо під ним тихішає. «Тихіше» приходить на кожну частину фрази; не прийшло
+      // ні нової, ні «годі» за 12 с (рамка зависла) — відпускаємо самі, щоб ефір не лишився приглушеним.
+      clearTimeout(padelDuckT); padelDuckT = 0;
+      HRadioDuck(!!d.on, 'padel');
+      if (d.on) padelDuckT = setTimeout(padelUnduck, 12000);
+    } else if (d.padel === 'radio') {
+      // 📻 на табло: toggle — врубити чи вирубити ефір (тиць був у рамці, браузер зараховує його й головній);
+      // без toggle — лише спитати, що зараз
+      if (d.toggle) togglePlay();
+      tellPadelRadio();
     }
   });
+  function padelUnduck() { clearTimeout(padelDuckT); padelDuckT = 0; HRadioDuck(false, 'padel'); }
+  function tellPadelRadio() {
+    try { if (padelFrame) padelFrame.contentWindow.postMessage({ padelHost: 'radio', state: playState }, location.origin); } catch { /* рамка ще вантажиться */ }
+  }
+  radioHook = tellPadelRadio;
   document.addEventListener('visibilitychange', () => { if (chatVisible()) setUnread(0); });
 
   // ---------- балачки: згорнути / розгорнути ----------

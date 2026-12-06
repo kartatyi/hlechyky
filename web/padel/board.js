@@ -172,6 +172,7 @@
       + '<span class="bd-watch" id="bdWatch" hidden title="Ти дивишся — керують гравці">👀<span class="tx"> дивишся</span></span>'
       + '<div class="seg" id="bdTheme">' + THEMES.map(([v, l, ic]) => '<button type="button" data-theme="' + v + '" title="' + l + '" class="' + (v === th ? 'on' : '') + '"><span class="ic">' + ic + '</span><span class="tx">' + l + '</span></button>').join('') + '</div>'
       + (T.ok ? '<button type="button" class="btn sm" data-act="tags" id="bdTags" title="Брелоки-пульти біля корту: натиск — очко"></button>' : '')
+      + (P.radio.framed ? '<button type="button" class="btn sm" data-act="radio" id="bdRadio"></button>' : '')
       + '<button type="button" class="btn sm" data-act="voice" id="bdVoice"></button>'
       + '<button type="button" class="btn sm" data-act="fs" title="На весь екран — для планшета біля корту">⛶</button></div>'
       + '<div class="board theme-' + esc(th) + '" id="bdBoard">'
@@ -184,8 +185,19 @@
       + '<div class="under"><div class="card glek"><div class="glek-av">🏺</div><div><b>Дядько Глек</b><div id="bdGlek" class="bd-glek muted"></div></div></div>'
       + '<div class="card"><div class="mom-h"><b>Хвиля матчу</b><span id="bdStreak" class="muted small"></span></div><div id="bdMom" class="mom-bars"></div></div></div>'
       + '<div id="bdAfter"></div>';
+    paintRadio();
     paintVoice();
     paintTags();
+  }
+
+  /// 📻 Ефір Глечиків під табло (грає головна, над якою Падельня): під голос Глека він тихішає сам (duck).
+  function paintRadio() {
+    const b = $('#bdRadio'); if (!b) return;
+    const s = P.radio.state;
+    b.innerHTML = (s === 'connecting' ? '⏳' : '📻') + '<span class="tx"> Радіо</span>';
+    b.title = s === 'live' ? 'Радіо Глечиків грає — тиць, щоб вирубити. Коли Глек говорить, воно тихішає'
+      : s === 'connecting' ? 'Радіо підключається… Тиць — вирубити' : 'Врубити радіо Глечиків — під голос Глека воно тихішатиме';
+    b.classList.toggle('on', s !== 'idle');
   }
 
   function paintVoice() {
@@ -482,7 +494,16 @@
   /// Черга частин: грають по одній, щойно кліп є (сервер досилає той самий seq з кліпами). Нова дія перебиває стару
   /// фразу (крім годинника оренди — той стає в чергу); частина без кліпа довше 7 с — пропускаємо.
   let audio = null, vq = [], vSeq = 0, vTaken = 0, vHead = 0, vT = 0;
-  function stopVoice() { vq = []; clearTimeout(vT); vT = 0; if (audio) { try { audio.pause(); } catch { /* */ } audio = null; } }
+  function stopVoice() { vq = []; clearTimeout(vT); vT = 0; if (audio) { try { audio.pause(); } catch { /* */ } audio = null; duck(false); } }
+  /// Радіо головної під Глеком: «тихіше» — на кожну частину (головна стишує за 0,2 с, тож перша частина чекає ці 0,2 с,
+  /// якщо радіо грає); «годі» — за 0,7 с після останньої, щоб між частинами однієї фрази музика не підскакувала.
+  let ducked = false, duckT = 0;
+  function duck(on) {
+    clearTimeout(duckT); duckT = 0;
+    if (on) { const lead = ducked || P.radio.state !== 'live' ? 0 : 220; ducked = true; P.radio.duck(true); return lead; }
+    if (ducked) duckT = setTimeout(() => { duckT = 0; ducked = false; P.radio.duck(false); }, 700);
+    return 0;
+  }
   function say(l, fresh) {
     if (fresh && l.seq !== vSeq) {
       if (!(l.events || []).every((e) => /^clock/.test(e))) stopVoice();
@@ -508,12 +529,15 @@
     play(it.clip, () => pump());
   }
   function play(clip, done) {
+    let a = null;
+    const end = () => { if (audio === a) { audio = null; duck(false); } done(); };
     try {
-      const a = audio = new Audio(clip);
-      const end = () => { if (audio === a) audio = null; done(); };
+      a = audio = new Audio(clip);
       a.onended = end; a.onerror = end;
-      const p = a.play(); if (p && p.catch) p.catch(end);
-    } catch { audio = null; done(); }
+      const go = () => { if (audio !== a) return; try { const p = a.play(); if (p && p.catch) p.catch(end); } catch { end(); } };
+      const lead = duck(true);
+      if (lead) setTimeout(go, lead); else go();
+    } catch { audio = null; duck(false); done(); }
   }
 
   function glekSheet() {
@@ -704,6 +728,7 @@
       if (k === 'fs') toggleFs();
       else if (k === 'tags') tagsSheet();
       else if (k === 'voice') glekSheet();
+      else if (k === 'radio') P.radio.toggle();
       else if (k === 'undo') act('undo');
       else if (k === 'recap') act('recap');
       else if (k === 'until') untilSheet();
@@ -878,6 +903,7 @@
     if (mode === 'list' && host && visible()) renderList();
     if (mode === 'board' && cur && m.id === cur.id) apply(m);
   });
+  P.on('radio', paintRadio);
   P.on('reconnected', () => { if (mode === 'board' && curId && visible()) openMatch(curId); else loadLists(); });
 
   P.tab({

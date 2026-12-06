@@ -188,11 +188,12 @@
 /* телефон стоячи: табло (верх + обидві половини + кнопки) — рівно в екран між шапкою й нижніми вкладками;
    --bd-top ставить board.js (де табло починається), хвиля й Глек — нижче, прокруткою */
 @media (max-width: 640px) and (orientation: portrait) {
-  .bd-bar { flex-wrap: nowrap; gap: 6px; margin-bottom: 8px; }
+  /* кнопок у рядку до шести (← теми брелоки 📻 🎙 ⛶) — вужчі відступи, щоб назві матчу лишалось місце */
+  .bd-bar { flex-wrap: nowrap; gap: 5px; margin-bottom: 8px; }
   .bd-bar .tx { display: none; }
   .bd-bar .ic { display: inline; }
-  .bd-bar .btn.sm { padding: 6px 10px; }
-  .bd-bar .seg button { padding: 5px 8px; }
+  .bd-bar .btn.sm { padding: 6px 8px; }
+  .bd-bar .seg button { padding: 5px 7px; }
   .board { height: calc(100dvh - var(--bd-top, 130px) - var(--tabs-h) - env(safe-area-inset-bottom) - 8px); min-height: 420px; }
   .halves { min-height: 0; grid-template-rows: minmax(0, 1fr) 6px minmax(0, 1fr); }
   .half { padding: 8px 10px; gap: 2px; justify-content: space-around; }

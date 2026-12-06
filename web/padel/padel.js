@@ -70,6 +70,14 @@
     /// Підписка на подію хаба /hub/padel (match, tournament, gathering, money, rating, lobby, toast).
     on(name, fn) { (handlers[name] = handlers[name] || []).push(fn); },
 
+    /// 📻 Радіо головної: Падельня — рамка над нею, тож ефір грає далі. Табло вмикає його звідси й притишує під голос
+    /// Глека. state — idle | connecting | live; зміни — подією P.on('radio'). Без рамки (/padel/ напряму) радіо нема.
+    radio: {
+      framed, state: 'idle',
+      toggle() { toHost({ padel: 'radio', toggle: true }); },
+      duck(on) { toHost({ padel: 'duck', on: !!on }); },
+    },
+
     toast(text, kind) {
       const el = $('#pdToast'); el.textContent = text; el.className = 'pd-toast show' + (kind === 'bad' ? ' bad' : '');
       clearTimeout(P.toast.t); P.toast.t = setTimeout(() => { el.className = 'pd-toast'; }, 3200);
@@ -281,6 +289,13 @@
         e.preventDefault();
         toHost({ padel: 'leave', hash: u.hash });
       });
+      window.addEventListener('message', (e) => {
+        const d = e.data;
+        if (e.source !== parent || e.origin !== location.origin || !d || d.padelHost !== 'radio') return;
+        P.radio.state = d.state;
+        for (const fn of handlers.radio || []) { try { fn(d.state); } catch (err) { console.error(err); } }
+      });
+      toHost({ padel: 'radio' });   // що з ефіром зараз
     }
     window.addEventListener('hashchange', route);
     route();
