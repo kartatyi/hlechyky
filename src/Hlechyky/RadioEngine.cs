@@ -78,6 +78,11 @@ public sealed class RadioEngine : BackgroundService, IOnAir
     long _persistVer, _persistedVer;
     readonly object _persistLock = new();
     readonly Random _rng = new();
+    /// <summary>«🎲 Рандом» увімкнено: наступну пісню з черги вибирає жереб (<see cref="ShuffleHead"/>).</summary>
+    bool _shuffle;
+    /// <summary>Трек, на який жереб уже впав: він стоїть на голові черги, доки не піде в liquidsoap, — двічі не кидаємо.</summary>
+    string? _shufflePick;
+    const string ShuffleKey = "radio:shuffle";
 
     // suggestions: built from what is on air right now; a new track on air means a new set. The
     // first one is what the auto-DJ takes when the queue runs dry.
@@ -101,6 +106,18 @@ public sealed class RadioEngine : BackgroundService, IOnAir
     {
         _db = db; _ytdlp = ytdlp; _ytm = ytm; _albums = albums; _links = links; _liq = liq; _autoDj = autoDj; _taste = taste; _lastFm = lastFm; _presence = presence; _hub = hub; _log = log;
         _site = site; _yt = yt; _adj = adj; _voice = voice;
+        // перемикач переживає перезапуск; нема запису — «цього ще не було», тобто по порядку
+        try
+        {
+            _shuffle = _db.With(c =>
+            {
+                using var cmd = c.CreateCommand();
+                cmd.CommandText = "SELECT json FROM game_state WHERE key=$k";
+                cmd.Parameters.AddWithValue("$k", ShuffleKey);
+                return cmd.ExecuteScalar() as string;
+            }) == "true";
+        }
+        catch (Exception ex) { _log.LogWarning(ex, "не прочитав перемикач рандому"); }
     }
 
     string Dj => _site.CurrentValue.DjName;
@@ -141,6 +158,7 @@ public sealed class RadioEngine : BackgroundService, IOnAir
                 StreamUrl = _site.CurrentValue.PublicStreamUrl,
                 LastFmEnabled = _lastFm.Enabled,
                 VoiceMaxSeconds = _voice.CurrentValue.Enabled ? Math.Clamp(_voice.CurrentValue.MaxSeconds, 5, 900) : 0,
+                Shuffle = _shuffle,
             };
         }
     }
@@ -441,10 +459,68 @@ public sealed class RadioEngine : BackgroundService, IOnAir
             toIndex = Math.Clamp(toIndex, min, _queue.Count - 1);
             _queue.RemoveAt(idx);
             _queue.Insert(toIndex, item);
+            // у рандомі руками посунули на самий верх — граємо його, жереб не перекидає
+            if (toIndex == min && !VoiceService.IsVoice(item.Track.Id)) _shufflePick = item.ItemId;
         }
         PersistQueue();
         Broadcast();
         return (true, "Ок");
+    }
+
+    /// <summary>«🎲 Рандом»: вмикає чи вимикає жереб для черги. Перемикач один на весь ефір, будь-хто може.</summary>
+    public (bool Ok, string Message) SetShuffle(bool on, string nick)
+    {
+        lock (_lock)
+        {
+            if (_shuffle == on) return (true, on ? "🎲 Рандом уже ввімкнено" : "Рандом уже вимкнено — черга й так по порядку");
+            _shuffle = on;
+            _shufflePick = null;
+        }
+        try
+        {
+            _db.Exec("""
+                INSERT INTO game_state(key, json, updated_at) VALUES($k, $j, $t)
+                ON CONFLICT(key) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at
+                """, ("$k", ShuffleKey), ("$j", on ? "true" : "false"), ("$t", DateTimeOffset.UtcNow.ToString("o")));
+        }
+        catch (Exception ex) { _log.LogWarning(ex, "не зберіг перемикач рандому"); }
+        SystemChat(on ? $"{nick} вмикає 🎲 рандом: наступну пісню з черги вибирає жереб"
+                      : $"{nick} вимикає 🎲 рандом: черга знову грає по порядку");
+        Broadcast();
+        _ = TickSafeAsync();
+        return (true, on ? "🎲 Рандом: наступну пісню з черги вибирає жереб" : "Рандом вимкнено — черга грає по порядку");
+    }
+
+    /// <summary>
+    /// Жереб «🎲 Рандому» для голови черги. Кидаємо, лише коли в liquidsoap ще нічого не пішло, і раз на трек:
+    /// обраний (<paramref name="pick"/>) стає на голову, качається першим і стоїть там, доки не піде в ефір.
+    /// Голосові (присвята, реклама, привіт) тримаються треку одразу за ними: їдуть на голову разом із ним, а
+    /// голосове, що вже на голові, грає першим разом зі своїм треком — без жеребу.
+    /// </summary>
+    /// <returns>true — порядок черги змінився.</returns>
+    public static bool ShuffleHead(List<QueueItem> queue, ref string? pick, Random rng)
+    {
+        if (queue.Count == 0 || queue.Any(q => q.Status == ItemStatus.Dispatched)) return false;
+        var first = queue.FindIndex(q => !VoiceService.IsVoice(q.Track.Id));
+        if (first < 0 || queue[first].ItemId == pick) return false;
+        if (first > 0 || queue[0].Status == ItemStatus.Failed)
+        {
+            // на голові голосове — його трек іде слідом; на голові невдалий — тік його прибере, тоді й кинемо
+            if (first > 0) pick = queue[first].ItemId;
+            return false;
+        }
+        var pool = new List<int>();
+        for (var i = 0; i < queue.Count; i++)
+            if (!VoiceService.IsVoice(queue[i].Track.Id) && queue[i].Status != ItemStatus.Failed) pool.Add(i);
+        var at = pool[rng.Next(pool.Count)];
+        pick = queue[at].ItemId;
+        if (at == 0) return false;
+        var start = at;
+        while (start > 0 && VoiceService.IsVoice(queue[start - 1].Track.Id)) start--;
+        var block = queue.GetRange(start, at - start + 1);
+        queue.RemoveRange(start, block.Count);
+        queue.InsertRange(0, block);
+        return true;
     }
 
     /// <summary>One click by anyone switches to the next track at once; there is no voting.</summary>
@@ -987,6 +1063,15 @@ public sealed class RadioEngine : BackgroundService, IOnAir
 
     async Task TickOnceAsync(CancellationToken ct)
     {
+        // «🎲 Рандом»: жереб — до скачування, щоб обраний трек качався першим
+        bool shuffled;
+        lock (_lock) shuffled = _shuffle && ShuffleHead(_queue, ref _shufflePick, _rng);
+        if (shuffled)
+        {
+            PersistQueue();
+            Broadcast();
+        }
+
         List<QueueItem> toDownload;
         lock (_lock) toDownload = _queue.Where(q => q.Status == ItemStatus.Queued).Take(2).ToList();
         foreach (var item in toDownload) StartDownload(item);

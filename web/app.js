@@ -883,7 +883,8 @@
       const i = +s.dataset.eta;
       let sum = acc;
       for (let j = 0; j < i; j++) sum += queueDur[j] || 0;
-      s.textContent = etaText(sum);
+      // у рандомі відомо лише, коли заграє голова черги: решту ще вибере жереб
+      s.textContent = state?.shuffle && i > 0 ? '' : etaText(sum);
     });
     const an = document.querySelector('[data-eta-after]');
     if (an) an.textContent = etaText(acc + queueDur.reduce((a, b) => a + b, 0));
@@ -1359,9 +1360,26 @@
   // Клік по кружечку — картка людини (її відкриває people.js), по решті чипа — хто саме слухає.
   $('listeners').onclick = (e) => { if (state && !e.target.closest('[data-who]')) toast(listenersText()); };
 
+  // «🎲 Рандом»: перемикач один на весь ефір — наступну пісню з черги вибирає жереб, а не порядок
+  $('shuffleBtn').onclick = (e) => {
+    if (!state) return;
+    const on = !state.shuffle;
+    busy(e.currentTarget, '', () => api('POST', '/api/shuffle', { on }).then(ok).catch(fail));
+  };
+  function renderShuffle() {
+    const b = $('shuffleBtn');
+    const on = !!state.shuffle;
+    if (b.classList.contains('on') === on && b.getAttribute('aria-pressed')) return;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.title = on ? 'Рандом увімкнено: наступну пісню з черги вибирає жереб. Тиць — знову по порядку'
+      : 'Увімкнути рандом: наступну пісню з черги вибиратиме жереб';
+  }
+
   function render() {
     if (!state) return;
     $('siteName').textContent = state.siteName;
+    renderShuffle();
     $('micBtn').hidden = !state.voiceMaxSeconds || !canRecord();   // без https мікрофона браузер не дасть, нема чого й дражнити
     renderNow();
     renderQueue();

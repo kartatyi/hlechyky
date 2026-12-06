@@ -14,6 +14,7 @@ public static class Endpoints
     /// </summary>
     public sealed record AlbumRequest(string? Url, bool Shuffle, List<string>? Ids, string? Name = null, long? PlaylistId = null);
     public sealed record MoveRequest(int ToIndex);
+    public sealed record ShuffleRequest(bool On);
     public sealed record NameRequest(string? Name);
     public sealed record TrackRequest(string? TrackId);
     public sealed record SayRequest(string? Text);
@@ -205,6 +206,10 @@ public static class Endpoints
 
         api.MapPost("/skip", async (HttpContext c, RadioEngine e) =>
             Reply(await e.SkipAsync(Auth.Nick(c))));
+
+        // «🎲 Рандом» — для всіх, як і скіп: перемикач спільний на весь ефір
+        api.MapPost("/shuffle", (HttpContext c, ShuffleRequest req, RadioEngine e) =>
+            Reply(e.SetShuffle(req.On, Auth.Nick(c))));
 
         api.MapPost("/like/{trackId}", (HttpContext c, string trackId, RadioEngine e) =>
         {

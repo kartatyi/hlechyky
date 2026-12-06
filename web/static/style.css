@@ -321,6 +321,14 @@ h2 {
   font-weight: 600; display: flex; align-items: center; gap: 8px; letter-spacing: 0;
 }
 h2 .count { font-weight: 400; color: var(--muted); font-size: var(--t-s); }
+/* «🎲 Рандом» у заголовку черги: пігулка праворуч, світиться, поки наступну пісню вибирає жереб */
+h2 .q-shuffle {
+  margin-left: auto; flex: none; gap: 4px; padding: 4px 12px; border-radius: 999px;
+  font-family: var(--font); font-size: var(--t-s); font-weight: 600; letter-spacing: 0; color: var(--muted);
+}
+h2 .q-shuffle:hover { color: var(--text); }
+h2 .q-shuffle.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+h2 .q-shuffle.on:hover { background: #ffd35a; }
 .brand, .now .title, .drop-title, .modal h3, .hdrtitle, .libhead h2 { font-family: var(--display); }
 .col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 /* Колонка змісту — контейнер для запитів усередині розділів: «широкий екран» для «Ефіру»

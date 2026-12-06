@@ -141,6 +141,8 @@ public sealed class StateSnapshot
     public required bool LastFmEnabled { get; init; }
     /// <summary>Скільки секунд можна писати голосове; 0 — голосові вимкнені.</summary>
     public required int VoiceMaxSeconds { get; init; }
+    /// <summary>«🎲 Рандом»: наступну пісню з черги вибирає жереб, а не порядок.</summary>
+    public bool Shuffle { get; init; }
 }
 
 /// <summary>
