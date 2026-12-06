@@ -35,6 +35,8 @@ public sealed class PadelTourRec
     public List<string>? Women { get; set; }
     public List<PadelRound> Rounds { get; set; } = [];
     public PadelFinal? Final { get; set; }
+    /// <summary>Скільки разів тицяли «🎲 Інші пари» — щоб кожен раз сіяти жереб інакше.</summary>
+    public int Shuffles { get; set; }
 
     [JsonIgnore] public string Key => "t" + Id;
     [JsonIgnore] public bool Pair => PadelTourGen.PairFormat(Format);
@@ -44,8 +46,11 @@ public sealed class PadelTourRec
     public Random Rng(int k) => new(unchecked(Seed + 7919 * k));
 }
 
+/// <summary>First — перший раунд, розставлений руками: корти по четверо pid (двоє проти двох); null — жереб.</summary>
 public sealed record PadelTourRequest(string? Format, string? Title, string[]? Players, string[][]? Pairs, string[]? Women,
-    int Courts, JsonElement? Total, int? Minutes, int? Rounds, double? Booking, string? Gathering);
+    int Courts, JsonElement? Total, int? Minutes, int? Rounds, double? Booking, string? Gathering, string[][]? First = null);
+/// <summary>Пари раунду: Matches — руками (як <see cref="PadelTourRequest.First"/>), Shuffle — новий жереб.</summary>
+public sealed record PadelArrangeRequest(int Round, string[][]? Matches, bool? Shuffle);
 public sealed record PadelScoreRequest(int Round, int Court, int? A, int? B);
 public sealed record PadelCourtRequest(int Round, int Court);
 public sealed record PadelRoundsRequest(int Add);
@@ -199,6 +204,8 @@ public sealed class PadelTours : IPadelTourLink
             women = [.. (b.Women ?? []).Distinct().Where(players.Contains)];
             if (women.Count < 2 || players.Count - women.Count < 2) return PadelReply.No("Для міксту треба щонайменше дві жінки й двоє чоловіків");
         }
+        var first = b.First is { Length: > 0 } && !PadelTourGen.PairFormat(format) ? b.First : null;
+        if (first is not null && ArrangeProblem(format, players, women, b.Courts, first) is { } badFirst) return PadelReply.No(badFirst);
         var title = (b.Title ?? "").Trim();
         if (title.Length == 0)
         {
@@ -219,7 +226,13 @@ public sealed class PadelTours : IPadelTourLink
             };
             var n = Math.Clamp(b.Rounds ?? Plan(t).Rec, 1, 60);
             var rnd = t.Rng(0);
-            t.Rounds = format switch
+            var hand = first is null ? null : PadelTourGen.Manual(first, players);
+            t.Rounds = hand is not null ? format switch
+            {
+                "americano" => [hand, .. PadelTourGen.Americano(players, t.Courts, n - 1, rnd, [hand])],
+                "mixed" => [hand, .. PadelTourGen.Mixed(women!, [.. players.Except(women!)], t.Courts, n - 1, rnd, [hand])],
+                _ => [hand, .. Enumerable.Range(1, n - 1).Select(_ => new PadelRound())],
+            } : format switch
             {
                 "americano" => PadelTourGen.Americano(players, t.Courts, n, rnd),
                 "mixed" => PadelTourGen.Mixed(women!, [.. players.Except(women!)], t.Courts, n, rnd),
@@ -230,6 +243,83 @@ public sealed class PadelTours : IPadelTourLink
             Renumber(t);
             _all[id] = t;
             _org[t.Key] = t.OrgPid;
+            Save(t);
+            view = View(t);
+        }
+        Changed(view);
+        return new(new { ok = true, tournament = view });
+    }
+
+    /// <summary>Перевірка розставлених руками пар: кожен корт — четверо різних гравців турніру, кортів — скільки влазить.</summary>
+    static string? ArrangeProblem(string format, List<string> players, List<string>? women, int courts, string[][] ms)
+    {
+        if (ms.Any(x => x is not { Length: 4 })) return "На корті — четверо: двоє проти двох";
+        var need = format == "mixed" ? PadelTourGen.MixedCourts(women!.Count, players.Count - women.Count, courts)
+            : PadelTourGen.SlotsFor(players.Count, courts) / 4;
+        if (ms.Length != need) return $"Кортів у раунді — {need}";
+        var flat = ms.SelectMany(x => x).ToList();
+        if (flat.Any(p => !players.Contains(p))) return "Цей гравець не в турнірі";
+        if (flat.Distinct(StringComparer.Ordinal).Count() != flat.Count) return "Хтось стоїть на двох місцях";
+        if (format == "mixed" && ms.Any(x => (women!.Contains(x[0]) == women.Contains(x[1])) || (women.Contains(x[2]) == women.Contains(x[3]))))
+            return "У міксті пара — дівчина й хлопець";
+        return null;
+    }
+
+    /// <summary>
+    /// Пари раунду, який ще не почали: руками чи новий жереб. В американо й міксті решта ще не початих раундів після
+    /// нього складається наново — щоб напарники не повторювались; у мексикано й королі руками — лише перший раунд (далі
+    /// пари складає таблиця).
+    /// </summary>
+    public PadelReply Arrange(string id, PadelWho who, PadelArrangeRequest b)
+    {
+        object view;
+        lock (_lock)
+        {
+            if (Find(id) is not { } t) return PadelReply.No("Нема такого турніру", 404);
+            if (!who.Admin && who.Pid != t.OrgPid) return PadelReply.No("Пари розставляє організатор", 403);
+            if (t.Status != "live") return PadelReply.No("Турнір уже завершено");
+            if (t.Pair) return PadelReply.No("Пари в цьому форматі задано наперед");
+            if (b.Round < 1 || b.Round > t.Rounds.Count || !t.Rounds[b.Round - 1].Ready) return PadelReply.No("Нема такого раунду", 404);
+            var k = b.Round - 1;
+            static bool Started(PadelRound r) => r.Matches.Any(m => m.Scored || m.Live is not null);
+            if (Started(t.Rounds[k])) return PadelReply.No("Цей раунд уже почали — пари не міняються");
+            if (t.Format is "mexicano" or "king" && k > 0) return PadelReply.No("Далі пари складає таблиця — руками лише перший раунд");
+            var men = t.Women is null ? [] : t.Players.Except(t.Women).ToList();
+            PadelRound next;
+            if (b.Matches is { Length: > 0 } ms)
+            {
+                if (ArrangeProblem(t.Format, t.Players, t.Women, t.Courts, ms) is { } bad) return PadelReply.No(bad);
+                next = PadelTourGen.Manual(ms, t.Players);
+            }
+            else if (b.Shuffle == true)
+            {
+                t.Shuffles++;
+                var rnd = t.Rng(1000 * t.Shuffles + k);
+                var st = PadelTourGen.Stats.From(t.Rounds.Take(k));
+                next = t.Format switch
+                {
+                    "americano" => PadelTourGen.RoundAmericano(t.Players, t.Courts, st, 250, rnd),
+                    "mixed" => PadelTourGen.RoundMixed(t.Women!, men, t.Courts, st, 250, rnd),
+                    _ => PadelTourGen.First(t.Players, t.Courts, rnd),
+                };
+            }
+            else return PadelReply.No("Що робимо з парами — руками чи жереб?");
+            t.Rounds[k] = next;
+            if (t.Format is "americano" or "mixed")
+            {
+                var from = Math.Max(k, t.Rounds.FindLastIndex(Started)) + 1;
+                var cnt = t.Rounds.Count - from;
+                if (cnt > 0)
+                {
+                    var rnd = t.Rng(1000 * t.Shuffles + 500 + k);
+                    var prefix = t.Rounds.Take(from).ToList();
+                    var tail = t.Format == "americano"
+                        ? PadelTourGen.Americano(t.Players, t.Courts, cnt, rnd, prefix)
+                        : PadelTourGen.Mixed(t.Women!, men, t.Courts, cnt, rnd, prefix);
+                    t.Rounds = [.. prefix, .. tail];
+                }
+            }
+            Renumber(t);
             Save(t);
             view = View(t);
         }
@@ -349,12 +439,34 @@ public sealed class PadelTours : IPadelTourLink
 
     // ------------------------------------------------------------------ живий матч на табло
 
+    /// <summary>
+    /// Хто подає першим: той із четвірки, хто найрідше починав матчі турніру (за рівних — по колу від номера раунду).
+    /// Повертає слот A0/B0/A1/B1.
+    /// </summary>
+    static string FirstServer(PadelTourRec t, int k, PadelTMatch m)
+    {
+        var count = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var x in t.Rounds.SelectMany(r => r.Matches))
+            if (x.Srv is { } p) count[p] = (count.TryGetValue(p, out var c) ? c : 0) + 1;
+        (string Slot, string Pid)[] order = [("A0", m.A[0]), ("B0", m.B[0]), ("A1", m.A[1]), ("B1", m.B[1])];
+        var best = order[0];
+        var bc = int.MaxValue;
+        for (var i = 0; i < 4; i++)
+        {
+            var o = order[(k + i) % 4];
+            var c = count.TryGetValue(o.Pid, out var v) ? v : 0;
+            if (c < bc) { bc = c; best = o; }
+        }
+        return best.Slot;
+    }
+
     public PadelReply Live(string id, PadelWho who, PadelCourtRequest b)
     {
         string[][] teams;
         int? total;
         PadelTourRef tref;
-        string busy;
+        string busy, first, label;
+        string[] sit;
         lock (_lock)
         {
             // Подвійний тиць «на табло» чи двоє з одного корту разом: перший відкриває, решта чекає й бере його матч
@@ -377,11 +489,19 @@ public sealed class PadelTours : IPadelTourLink
             teams = [m.A, m.B];
             total = t.TotalPoints;
             tref = new(t.Key, b.Round, b.Court);
+            var r = t.Rounds[b.Round - 1];
+            first = FirstServer(t, b.Round - 1, m);
+            label = (m.Stage ?? r.Stage) switch
+            {
+                "semi" => "Півфінал", "final" => "Фінал", "third" => "Матч за третє місце", _ => $"Раунд {b.Round}",
+            };
+            if (r.Matches.Count > 1) label += $", корт {b.Court}";
+            sit = [.. r.Sit];
             _opening.Add(busy);
         }
         string key;
         object view;
-        try { (key, view) = _matches.OpenForTour(who, teams, total, tref); }
+        try { (key, view) = _matches.OpenForTour(who, teams, total, tref, first, label, sit); }
         catch
         {
             lock (_lock) { _opening.Remove(busy); Monitor.PulseAll(_lock); }
@@ -395,6 +515,7 @@ public sealed class PadelTours : IPadelTourLink
             if (Find(id) is not { } t) return new(new { ok = true, match = view });
             var m = t.Rounds[tref.Round - 1].Matches.First(x => x.Court == tref.Court);
             m.Live = key;
+            m.Srv = (first[0] == 'A' ? m.A : m.B)[first[1] - '0'];
             Save(t);
             tview = View(t);
         }
@@ -408,22 +529,51 @@ public sealed class PadelTours : IPadelTourLink
     public void Scored(PadelMatchRec lm, string by)
     {
         object? view = null;
+        var seq = lm.Last?.Seq ?? 0;
+        var say = new List<PadelSay>();
         lock (_lock)
         {
             if (lm.Tour is not { } tr || Find(tr.Id) is not { } t || tr.Round > t.Rounds.Count) return;
             var r = t.Rounds[tr.Round - 1];
             if (r.Matches.FirstOrDefault(x => x.Court == tr.Court) is not { } m) return;
             if (m.Live == lm.Key) m.Live = null;
+            m.Srv = lm.FirstServerPid();
             var s = lm.R.State;
             if (t.Status == "live" && !(Playoff(r) && s.Pts[0] == s.Pts[1]))
             {
                 m.Sa = s.Pts[0]; m.Sb = s.Pts[1]; m.By = by; m.At = _clock.UtcNow;
                 Advance(t);
+                say = Outro(t, tr.Round - 1, new Random(PadelGlek.Seed(lm.Id, lm.Journal.Count, 3)));
             }
             Save(t);
             view = View(t);
         }
         Changed(view, rating: true);
+        _matches.Append(lm.Key, seq, say);
+    }
+
+    /// <summary>
+    /// Що Глек каже після матчу турніру: перерва (якщо далі ще є раунд), хто веде (коли раунд дограли всі корти), а
+    /// після останнього раунду — п'єдестал за таблицею.
+    /// </summary>
+    List<PadelSay> Outro(PadelTourRec t, int k, Random rnd)
+    {
+        var list = new List<PadelSay>();
+        var next = k + 1 < t.Rounds.Count;
+        if (next) list.Add(PadelGlek.Rest(rnd));
+        if (!t.Rounds[k].Done) return list;
+        var table = Table(t, k + 1).Where(x => x.Pl > 0).ToList();
+        if (table.Count == 0) return list;
+        var rank = RankBy(t);
+        string Value(PadelRow x) => rank switch
+        {
+            "avg" => $"{x.Avg.ToString("0.0", Uk)} в середньому",
+            "wins" => $"{x.W} {PadelGlek.Pl(x.W, "перемога", "перемоги", "перемог")}",
+            _ => PadelGlek.Points(x.Pts),
+        };
+        if (next) list.Add(PadelGlek.Leader(k + 1, UnitName(table[0].Unit), Value(table[0])));
+        else list.Add(PadelGlek.Podium([.. table.Take(3).Select(x => (UnitName(x.Unit), Value(x)))]));
+        return list;
     }
 
     public void Reopened(PadelMatchRec lm)

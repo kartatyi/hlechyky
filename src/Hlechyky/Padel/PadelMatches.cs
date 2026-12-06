@@ -13,8 +13,14 @@ public sealed record PadelWho(string? Pid, string Name, bool Admin)
 
 public sealed record PadelTourRef(string Id, int Round, int Court);
 
-/// <summary>Що зробила остання дія: події, напис, що сказав Глек (текст; кліп шукаємо при показі), хто.</summary>
-public sealed record PadelLast(int Seq, string[] Events, string Text, string? Say, string By);
+/// <summary>
+/// Що зробила остання дія: події, напис, що сказав Глек, хто. Parts — частини оголошення (кліпи шукаємо при показі);
+/// Say — одна фраза, як писали раніше (старі записи в базі).
+/// </summary>
+public sealed record PadelLast(int Seq, string[] Events, string Text, string? Say, string By, List<PadelSay>? Parts = null)
+{
+    [JsonIgnore] public List<PadelSay> All => Parts ?? (Say is null ? [] : [new("pt", Say)]);
+}
 
 /// <summary>Живий матч у базі: правила, команди, перший порядок подачі й журнал — стан з них переграється.</summary>
 public sealed class PadelMatchRec
@@ -43,6 +49,8 @@ public sealed class PadelMatchRec
     public string? EndedBy { get; set; }
 
     [JsonIgnore] public PadelReplay R { get; set; } = null!;
+    /// <summary>Хто зараз чекає кліпів останньої фрази: новий чекач гасить старого.</summary>
+    [JsonIgnore] public int ClipWait { get; set; }
     [JsonIgnore] public string Key => "m" + Id;
 
     public void Replay() => R = PadelScore.Replay(Rules, First, Journal);
@@ -51,6 +59,18 @@ public sealed class PadelMatchRec
     public bool Counts => R.State.Log.Count >= 8 || R.State.TotalGames > 0 || R.State.Sets.Count > 0;
 
     public string SlotPid(string slot) => Teams[PadelScore.TeamOf(slot)][slot[1] - '0'];
+
+    /// <summary>Хто подав перше очко: перший у черзі, або кого поставили «s:» до першого очка.</summary>
+    public string FirstServerPid()
+    {
+        var slot = First[0];
+        foreach (var e in Journal)
+        {
+            if (e is "0" or "1") break;
+            if (e.StartsWith("s:", StringComparison.Ordinal) && Array.IndexOf(PadelScore.Slots, e[2..]) >= 0) slot = e[2..];
+        }
+        return SlotPid(slot);
+    }
 }
 
 /// <summary>Зв'язок із турнірами: хто організатор (права на матч) і «матч скінчився — запиши рахунок».</summary>
@@ -165,11 +185,16 @@ public sealed class PadelMatches
         return new(new { ok = true, match = view });
     }
 
-    /// <summary>Живий матч турніру (mode points, total турніру або null для «на час»).</summary>
-    public (string Key, object View) OpenForTour(PadelWho who, string[][] teams, int? total, PadelTourRef tour) =>
-        Open(who, teams, new PadelRules("points", Total: total), null, null, null, tour);
+    /// <summary>
+    /// Живий матч турніру (mode points, total турніру або null для «на час»). <paramref name="first"/> — хто подає першим
+    /// (слот), <paramref name="round"/> — «Раунд 3» для Глека, <paramref name="sit"/> — pid тих, хто відпочиває.
+    /// </summary>
+    public (string Key, object View) OpenForTour(PadelWho who, string[][] teams, int? total, PadelTourRef tour, string? first = null,
+        string? round = null, IReadOnlyList<string>? sit = null) =>
+        Open(who, teams, new PadelRules("points", Total: total), first, null, null, tour, round ?? $"Раунд {tour.Round}", sit);
 
-    (string Key, object View) Open(PadelWho who, string[][] teams, PadelRules rules, string? first, string? gathering, DateTimeOffset? until, PadelTourRef? tour)
+    (string Key, object View) Open(PadelWho who, string[][] teams, PadelRules rules, string? first, string? gathering, DateTimeOffset? until,
+        PadelTourRef? tour, string? round = null, IReadOnlyList<string>? sit = null)
     {
         object view;
         PadelMatchRec m;
@@ -183,16 +208,16 @@ public sealed class PadelMatches
                 Gathering = gathering, Seq = 1,
             };
             m.Replay();
-            m.Last = new(1, ["start"], $"Нова гра: {Team(m, 0)} проти {Team(m, 1)}", null, who.Name);
+            var start = PadelGlek.Start(m.R.State, Names(m), round, [.. (sit ?? []).Select(_players.Name)]);
+            m.Last = new(1, ["start"], $"Нова гра: {Team(m, 0)} проти {Team(m, 1)}", null, who.Name, start);
             _all[m.Id] = m;
             Save(m);
             view = View(m);
         }
         _wire.Match(view);
         _ping.Ping();
-        var a = Team(m, 0);
-        var bb = Team(m, 1);
-        _voice.Want([$"Перевага: {a}", $"Перевага: {bb}", $"Сет! {a}", $"Сет! {bb}", $"Матч! Перемогли {a}", $"Матч! Перемогли {bb}"]);
+        _voice.Want(m.Last.All.Select(p => p.Text), urgent: true);
+        WaitClip(m);
         WantNext(m);
         return (m.Key, view);
     }
@@ -236,7 +261,7 @@ public sealed class PadelMatches
             var s = m.R.State;
             string[] events;
             string text;
-            string? say;
+            List<PadelSay>? say;
             switch (b.A)
             {
                 case "point":
@@ -246,7 +271,7 @@ public sealed class PadelMatches
                     m.Replay();
                     events = [.. m.R.LastEvents.Select(e => e.K)];
                     text = Describe(m, m.R.LastEvents, b.T.Value);
-                    say = PadelScore.Speak(m.R.State, m.Rules, m.R.LastEvents, t => Team(m, t));
+                    say = PadelGlek.Point(m.Rules, s, m.R, b.T.Value, Names(m), Rnd(m, 1));
                     break;
                 case "undo":
                     if (m.Status == "abandoned") return PadelReply.No("Матч скасовано");
@@ -255,7 +280,7 @@ public sealed class PadelMatches
                     m.Replay();
                     events = ["undo"];
                     text = "↶ Скасовано";
-                    say = PadelScore.Speak(m.R.State, m.Rules, [], t => Team(m, t));
+                    say = PadelGlek.Undo(m.Rules, m.R.State, Names(m), Rnd(m, 2));
                     break;
                 case "serve":
                     if (m.Status != "live") return PadelReply.No("Матч уже скінчено");
@@ -264,7 +289,8 @@ public sealed class PadelMatches
                     if (s.ServerSlot != b.Slot) m.Journal.Add("s:" + b.Slot);
                     m.Replay();
                     events = ["server"];
-                    text = say = $"Подає {_players.Name(m.SlotPid(b.Slot))}";
+                    text = $"Подає {_players.Name(m.SlotPid(b.Slot))}";
+                    say = [new("srv", text + ".")];
                     break;
                 case "finish":
                     if (m.Status != "live") return PadelReply.No("Матч уже скінчено");
@@ -272,7 +298,13 @@ public sealed class PadelMatches
                     m.Replay();
                     events = ["match"];
                     text = m.R.State.Winner < 0 ? "🏁 Завершено — нічия" : $"🏁 Завершено — перемогли {Team(m, m.R.State.Winner)}";
-                    say = PadelScore.Speak(m.R.State, m.Rules, [new("match", m.R.State.Winner)], t => Team(m, t));
+                    say = [new("match", PadelGlek.End(m.R.State, m.Rules, Names(m)))];
+                    break;
+                case "recap":
+                    if (m.Status == "abandoned") return PadelReply.No("Матч скасовано");
+                    events = ["recap"];
+                    text = "🗣 Рахунок";
+                    say = PadelGlek.Recap(m.Rules, m.R.State, Names(m));
                     break;
                 case "abandon":
                     if (m.Status != "live") return PadelReply.No("Матч уже скінчено");
@@ -334,12 +366,38 @@ public sealed class PadelMatches
         return false;
     }
 
-    void Touch(PadelMatchRec m, string[] events, string text, string? say, string by)
+    void Touch(PadelMatchRec m, string[] events, string text, List<PadelSay>? say, string by)
     {
         m.Seq++;
         m.LastAt = _clock.UtcNow;
-        m.Last = new(m.Seq, events, text, say, by);
+        m.Last = new(m.Seq, events, text, null, by, say);
         Save(m);
+    }
+
+    /// <summary>Жарти сіються з номера матчу й довжини журналу — наперед озвучена фраза збігається з тією, що прозвучить.</summary>
+    static Random Rnd(PadelMatchRec m, int salt) => new(PadelGlek.Seed(m.Id, m.Journal.Count, salt));
+
+    PadelNames Names(PadelMatchRec m) => new(t => Team(m, t), t => TeamAcc(m, t), slot => _players.Name(m.SlotPid(slot)));
+
+    /// <summary>
+    /// Турнір дописує до кінця матчу своє (перерва, хто веде, п'єдестал) — у той самий seq: це продовження тієї самої
+    /// фрази, а не нова дія (нова зламала б «очко» з брелока, що летить по старому seq).
+    /// </summary>
+    public void Append(string matchKey, int seq, IReadOnlyList<PadelSay> parts)
+    {
+        if (parts.Count == 0) return;
+        object view;
+        PadelMatchRec m;
+        lock (_lock)
+        {
+            if (ParseId(matchKey) is not { } n || !_all.TryGetValue(n, out m!) || m.Last is not { } l || l.Seq != seq) return;
+            m.Last = l with { Parts = [.. l.All, .. parts] };
+            Save(m);
+            view = View(m);
+        }
+        _voice.Want(parts.Select(p => p.Text), urgent: true);
+        _wire.Match(view);
+        WaitClip(m);
     }
 
     /// <summary>Після замка: розіслати, наперед озвучити, а щойно завершений — у турнір або в балачки.</summary>
@@ -347,7 +405,7 @@ public sealed class PadelMatches
     {
         _wire.Match(view);
         _ping.Ping();
-        if (m.Last?.Say is { } say) _voice.Want([say], urgent: true);
+        if (m.Last is { } last && last.All.Count > 0) _voice.Want(last.All.Select(p => p.Text), urgent: true);
         WaitClip(m);
         WantNext(m);
         if (m.Status == "abandoned" && m.Tour is not null) Link?.Dropped(m);
@@ -362,41 +420,64 @@ public sealed class PadelMatches
     const int ClipTries = 20;   // ≈8 с — далі фраза вже не до речі
 
     /// <summary>
-    /// Кліп останньої фрази ще не готовий (edge-tts інколи думає довше за тиць): чекаємо до ≈8 с і розсилаємо той самий
-    /// seq уже з кліпом — табло його програє. Нове очко за цей час — чекання саме зникає.
+    /// Кліпи частин останньої фрази ще не готові (edge-tts інколи думає довше за тиць): чекаємо до ≈8 с і щоразу, як
+    /// готових більшає, розсилаємо той самий seq — табло грає частини по черзі, щойно кліп є. Нове очко за цей час —
+    /// чекання саме зникає.
     /// </summary>
     void WaitClip(PadelMatchRec m)
     {
-        if (!_voice.On || m.Last is not { Say: { } say } last || _voice.Clip(say) is not null) return;
-        var seq = last.Seq;
+        int seq, ready, token;
+        lock (_lock)
+        {
+            if (!_voice.On || m.Last is not { } last) return;
+            var parts = last.All;
+            ready = parts.Count(p => _voice.Clip(p.Text) is not null);
+            if (ready == parts.Count) return;
+            seq = last.Seq;
+            token = ++m.ClipWait;
+        }
         _ = Task.Run(async () =>
         {
             for (var i = 0; i < ClipTries; i++)
             {
                 await Task.Delay(ClipPoll);
                 object view;
+                bool all;
                 lock (_lock)
                 {
-                    if (m.Seq != seq || m.Last?.Say != say) return;
-                    if (_voice.Clip(say) is null) continue;
+                    if (m.Seq != seq || m.ClipWait != token || m.Last is not { } now) return;
+                    var parts = now.All;
+                    var n = parts.Count(p => _voice.Clip(p.Text) is not null);
+                    if (n == ready) continue;
+                    ready = n;
+                    all = n == parts.Count;
                     view = View(m);
                 }
                 _wire.Match(view);
-                return;
+                if (all) return;
             }
         });
     }
 
-    /// <summary>Фрази обох можливих наступних очок — щоб Глек не запізнювався.</summary>
+    /// <summary>Фрази обох можливих наступних очок (з тими самими жартами) — щоб Глек не запізнювався.</summary>
     void WantNext(PadelMatchRec m)
     {
-        if (!_voice.On || m.Status != "live") return;
+        if (!_voice.On) return;
+        string[] journal;
+        PadelState before;
+        lock (_lock)
+        {
+            if (m.Status != "live" || m.R.State.Over) return;
+            journal = [.. m.Journal];
+            before = m.R.State;
+        }
+        var names = Names(m);
         var texts = new List<string>();
         for (var t = 0; t < 2; t++)
         {
-            var c = m.R.State.Clone();
-            var ev = PadelScore.Step(c, t, m.Rules);
-            texts.Add(PadelScore.Speak(c, m.Rules, ev, x => Team(m, x)));
+            var after = PadelScore.Replay(m.Rules, m.First, [.. journal, t.ToString(CultureInfo.InvariantCulture)]);
+            var rnd = new Random(PadelGlek.Seed(m.Id, journal.Length + 1, 1));
+            texts.AddRange(PadelGlek.Point(m.Rules, before, after, t, names, rnd).Select(p => p.Text));
         }
         _voice.Want(texts);
     }
@@ -476,14 +557,14 @@ public sealed class PadelMatches
                     if (now < until)
                     {
                         var min = _options.CurrentValue.LastGameMinutes;
-                        Touch(m, ["clock10"], $"⏳ {min} хвилин оренди — останній гейм", $"{min} хвилин оренди — останній гейм", "Глек");
+                        Touch(m, ["clock10"], $"⏳ {min} хвилин оренди — останній гейм", [new("clock", $"{min} хвилин оренди — останній гейм")], "Глек");
                         sends.Add((m, View(m), false));
                     }
                 }
                 if (!m.Clock0 && now >= until)
                 {
                     m.Clock0 = true;
-                    Touch(m, ["clock0"], "⏰ Оренда скінчилась", "Оренда скінчилась", "Глек");
+                    Touch(m, ["clock0"], "⏰ Оренда скінчилась", [new("clock", "Оренда скінчилась")], "Глек");
                     sends.Add((m, View(m), false));
                 }
             }
@@ -495,7 +576,7 @@ public sealed class PadelMatches
     public void Warm()
     {
         var min = _options.CurrentValue.LastGameMinutes;
-        _voice.Want([.. PadelScore.CommonPhrases(), $"{min} хвилин оренди — останній гейм", "Оренда скінчилась"]);
+        _voice.Want([.. PadelGlek.CommonPhrases(), $"{min} хвилин оренди — останній гейм", "Оренда скінчилась"]);
     }
 
     // ------------------------------------------------------------------ вид
@@ -576,6 +657,7 @@ public sealed class PadelMatches
             hint = live && hint is { } h ? new { text = h.Text, team = h.Team } : null,
             score = PadelScore.ScoreText(s, r),
             log = s.Log,
+            createdAt = m.CreatedAt,
             startedAt = m.StartedAt,
             endedAt = m.EndedAt,
             courtUntil = m.CourtUntil,
@@ -584,8 +666,15 @@ public sealed class PadelMatches
             by = m.By,
             ctl = Ctl(m),
             last = m.Last is { } l
-                ? new { seq = l.Seq, events = l.Events, text = l.Text, say = l.Say is null ? null : new { text = l.Say, clip = _voice.Clip(l.Say) }, by = l.By }
+                ? new { seq = l.Seq, events = l.Events, text = l.Text, say = SayView(l), by = l.By }
                 : null,
         };
+    }
+
+    /// <summary>Що сказав Глек: частини з кліпами (null — ще озвучується); text і clip — першої частини, як було раніше.</summary>
+    object? SayView(PadelLast l)
+    {
+        var parts = l.All.Select(p => new { k = p.K, lv = p.Lv, text = p.Text, clip = _voice.Clip(p.Text) }).ToArray();
+        return parts.Length == 0 ? null : new { text = parts[0].text, clip = parts[0].clip, parts };
     }
 }

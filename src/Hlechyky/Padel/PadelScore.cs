@@ -71,7 +71,19 @@ public sealed class PadelState
 }
 
 /// <summary>Підсумок переграного журналу: стан, події останнього запису, факти й статистика матчу.</summary>
-public sealed record PadelReplay(PadelState State, List<PadelEvent> LastEvents, PadelFacts Facts, PadelStats Stats);
+public sealed record PadelReplay(PadelState State, List<PadelEvent> LastEvents, PadelFacts Facts, PadelStats Stats)
+{
+    public PadelFlow Flow { get; init; } = PadelFlow.None;
+}
+
+/// <summary>
+/// Перебіг для жартів Глека: <see cref="LevelFrom"/> — на скільки (геймів у сеті, а в грі на очки — очок) відставала
+/// команда, що останнім очком зрівняла рахунок; 0 — останнє очко нічого не зрівняло.
+/// </summary>
+public sealed record PadelFlow(int LevelFrom)
+{
+    public static readonly PadelFlow None = new(0);
+}
 
 public sealed record PadelServeStat(int Won, int Of);
 
@@ -276,36 +288,6 @@ public static class PadelScore
         return string.Join(" · ", parts);
     }
 
-    static readonly string[] Words = ["нуль", "п’ятнадцять", "тридцять", "сорок"];
-
-    /// <summary>
-    /// Що каже Глек після кроку (як <c>speak()</c> макета): рахунок з боку подавача, «Рівно», «Перевага: …», гейм, сет,
-    /// матч. <paramref name="team"/> — «Влад і Микола» для команди.
-    /// </summary>
-    public static string Speak(PadelState m, PadelRules r, IReadOnlyList<PadelEvent> ev, Func<int, string> team)
-    {
-        PadelEvent? Has(string k) => ev.FirstOrDefault(e => e.K == k);
-        if (Has("match") is { } mt) return mt.T < 0 ? "Нічия!" : $"Матч! Перемогли {team(mt.T)}";
-        if (Has("set") is { } st) return $"Сет! {team(st.T)}";
-        if (Has("game") is { } g) return $"Гейм, {team(g.T)}. {m.Games[0]} — {m.Games[1]}" + (Has("ends") is not null ? ". Зміна сторін" : "");
-        var s = m.ServerTeam;
-        if (r.Points || m.Tb) return $"{m.Pts[s]} — {m.Pts[1 - s]}";
-        if (Has("deuce") is { } d) return d.Decisive ? (r.Deuce == "star" ? "Рівно. Вирішальне очко" : "Рівно. Золоте очко") : "Рівно";
-        if (m.Pts[0] >= 3 && m.Pts[1] >= 3 && m.Pts[0] != m.Pts[1]) return $"Перевага: {team(m.Pts[0] > m.Pts[1] ? 0 : 1)}";
-        return $"{Words[Math.Min(3, m.Pts[s])]} — {Words[Math.Min(3, m.Pts[1 - s])]}";
-    }
-
-    /// <summary>Усі «x — y» звичайного гейму й службові фрази — їх варто озвучити ще на старті сервера.</summary>
-    public static IEnumerable<string> CommonPhrases()
-    {
-        foreach (var a in Words) foreach (var b in Words) yield return $"{a} — {b}";
-        for (var a = 0; a <= 10; a++) for (var b = 0; b <= 10; b++) yield return $"{a} — {b}";
-        yield return "Рівно";
-        yield return "Рівно. Золоте очко";
-        yield return "Рівно. Вирішальне очко";
-        yield return "Нічия!";
-    }
-
     /// <summary>
     /// Переграти журнал: "0"/"1" — очко, "s:A1" — подає A1, "f" — завершено вручну. Хибні записи пропускаються
     /// (журнал пишемо лише ми, але стара база не мусить валити сервер).
@@ -318,7 +300,8 @@ public static class PadelScore
         bool[] bagel = [false, false], comeback = [false, false], trailed = [false, false];
         var serve = new int[2, 2]; // [команда, 0 — розіграно / 1 — виграно]
         var momentum = new List<int>();
-        int run = 0, runTeam = -1, diff = 0;
+        int run = 0, runTeam = -1, diff = 0, levelFrom = 0;
+        int[] behind = [0, 0];
         int lowG = r.SetTo == 6 ? 1 : 0, highG = r.SetTo == 6 ? 5 : 3;
         foreach (var e in journal)
         {
@@ -334,6 +317,7 @@ public static class PadelScore
                 if (t == s) serve[s, 1]++;
                 var wasTb = m.Tb;
                 last = Step(m, t, r);
+                levelFrom = Level(m, r, last, t, behind);
                 diff += t == 0 ? 1 : -1;
                 momentum.Add(diff);
                 if (runTeam == t) run++; else { run = 1; runTeam = t; }
@@ -356,18 +340,43 @@ public static class PadelScore
             {
                 SetServer(m, r, e[2..]);
                 last = [];
+                levelFrom = 0;
             }
             else if (e == "f")
             {
                 Finish(m, r);
                 last = [new("match", m.Winner)];
+                levelFrom = 0;
             }
         }
         var stats = new PadelStats(
             [new(serve[0, 1], serve[0, 0]), new(serve[1, 1], serve[1, 0])],
             [new(serve[1, 0] - serve[1, 1], serve[1, 0]), new(serve[0, 0] - serve[0, 1], serve[0, 0])],
             streak, breaks, golden, [.. momentum]);
-        return new(m, last, new PadelFacts(golden, tbs, bagel, comeback), stats);
+        return new(m, last, new PadelFacts(golden, tbs, bagel, comeback), stats) { Flow = new(levelFrom) };
+    }
+
+    /// <summary>
+    /// Відставання з останнього рівного рахунку: у грі на очки — за очками, у сетах — за геймами сету (новий сет —
+    /// з нуля). Повертає, на скільки відставала команда <paramref name="t"/>, якщо її очко щойно зрівняло рахунок.
+    /// </summary>
+    static int Level(PadelState m, PadelRules r, List<PadelEvent> ev, int t, int[] behind)
+    {
+        int[] x;
+        if (r.Points) x = m.Pts;
+        else if (ev.Any(e => e.K is "set" or "match")) { behind[0] = behind[1] = 0; return 0; }
+        else if (ev.Any(e => e.K == "game")) x = m.Games;
+        else return 0;
+        var d = x[1] - x[0];
+        if (d == 0)
+        {
+            var from = behind[t];
+            behind[0] = behind[1] = 0;
+            return from;
+        }
+        behind[0] = Math.Max(behind[0], d);
+        behind[1] = Math.Max(behind[1], -d);
+        return 0;
     }
 
     /// <summary>id голосового кліпу: перші 16 hex SHA1 тексту.</summary>

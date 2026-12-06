@@ -46,7 +46,8 @@ public sealed class PadelPlayTests : IDisposable
                 return null;
             }
         }
-        public void Want(IEnumerable<string> texts, bool urgent = false) => Wanted.AddRange(texts);
+        public void Want(IEnumerable<string> texts, bool urgent = false) { lock (Ready) Wanted.AddRange(texts); }
+        public HashSet<string> WantedNow() { lock (Ready) return [.. Wanted]; }
         public string? File(string id) => null;
     }
 
@@ -270,7 +271,7 @@ public sealed class PadelPlayTests : IDisposable
     public void Voice_clip_when_ready_and_next_points_prepared()
     {
         var id = NewMatch().GetProperty("id").GetString()!;
-        Assert.Contains("Перевага: Влад і Микола", _r.V.Wanted);
+        Assert.Contains("Першим подає Влад.", _r.V.Wanted);
         Assert.Contains("п’ятнадцять — нуль", _r.V.Wanted);
         Assert.Contains("нуль — п’ятнадцять", _r.V.Wanted);
         var m = Act(id, "point", 1);

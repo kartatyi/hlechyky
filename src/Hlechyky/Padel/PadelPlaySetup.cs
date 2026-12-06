@@ -45,6 +45,7 @@ public static class PadelPlaySetup
         api.MapPost("/matches/{id}/act", (string id, HttpContext c, PadelActRequest b, PadelMatches m) => m.Act(id, PadelWho.Of(c), b).Http());
         api.MapGet("/matches/{id}/stats", (string id, PadelMatches m) => m.Stats(id) is { } v ? Results.Json(v) : PadelSetup.Fail("Нема такого матчу", 404));
         api.MapGet("/voice/{file}", Voice);
+        api.MapGet("/voice-test", VoiceTest);
 
         api.MapGet("/tournaments/plan", (string? format, int? n, int? courts, string? total, int? minutes, double? booking, int? women) =>
             PadelTours.PlanFor(format, n ?? 0, courts ?? 1, total, minutes, booking, women).Http());
@@ -53,6 +54,7 @@ public static class PadelPlaySetup
         api.MapGet("/tournaments/{id}", (string id, PadelTours t) => t.View(id) is { } v ? Results.Json(v) : PadelSetup.Fail("Нема такого турніру", 404));
         api.MapPost("/tournaments/{id}/score", (string id, HttpContext c, PadelScoreRequest b, PadelTours t) => t.Score(id, PadelWho.Of(c), b).Http());
         api.MapPost("/tournaments/{id}/live", (string id, HttpContext c, PadelCourtRequest b, PadelTours t) => t.Live(id, PadelWho.Of(c), b).Http());
+        api.MapPost("/tournaments/{id}/arrange", (string id, HttpContext c, PadelArrangeRequest b, PadelTours t) => t.Arrange(id, PadelWho.Of(c), b).Http());
         api.MapPost("/tournaments/{id}/rounds", (string id, HttpContext c, PadelRoundsRequest b, PadelTours t) => t.AddRounds(id, PadelWho.Of(c), b).Http());
         api.MapPost("/tournaments/{id}/finish", (string id, HttpContext c, PadelTours t) => t.Finish(id, PadelWho.Of(c)).Http());
         api.MapPost("/tournaments/{id}/delete", (string id, HttpContext c, PadelTours t) => t.Delete(id, PadelWho.Of(c)).Http());
@@ -160,5 +162,13 @@ public static class PadelPlaySetup
         var id = file.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase) ? file[..^4] : file;
         if (id.Length != 16 || !id.All(Uri.IsHexDigit)) return Results.NotFound();
         return voice.File(id) is { } path && File.Exists(path) ? Results.File(path, "audio/mpeg") : Results.NotFound();
+    }
+
+    /// <summary>«▶ Перевірити голос» у налаштуваннях Глека: кліп сталої фрази (ще нема — ставимо в чергу, клієнт перепитає).</summary>
+    public static IResult VoiceTest(IPadelVoice voice)
+    {
+        var clip = voice.Clip(PadelGlek.VoiceTest);
+        if (clip is null) voice.Want([PadelGlek.VoiceTest], urgent: true);
+        return Results.Json(new { on = voice.On, text = PadelGlek.VoiceTest, clip });
     }
 }

@@ -235,23 +235,6 @@ public sealed class PadelScoreTests
     }
 
     [Fact]
-    public void Speak_reads_from_server_side()
-    {
-        var m = PadelScore.Fresh();
-        string Team(int t) => t == 0 ? "Влад і Микола" : "Smaug і Андрій";
-        var ev = PadelScore.Step(m, 1, Def);
-        Assert.Equal("нуль — п’ятнадцять", PadelScore.Speak(m, Def, ev, Team));
-        Play(m, Def, 1, 0, 0, 0);
-        ev = PadelScore.Step(m, 1, Def);
-        Assert.Equal("Рівно", PadelScore.Speak(m, Def, ev, Team));
-        ev = PadelScore.Step(m, 1, Def);
-        Assert.Equal("Перевага: Smaug і Андрій", PadelScore.Speak(m, Def, ev, Team));
-        ev = PadelScore.Step(m, 1, Def);
-        Assert.Equal("Гейм, Smaug і Андрій. 0 — 1. Зміна сторін", PadelScore.Speak(m, Def, ev, Team));
-        Assert.Contains("тридцять — п’ятнадцять", PadelScore.CommonPhrases());
-    }
-
-    [Fact]
     public void Facts_from_journal_bagel_comeback_golden_tiebreaks()
     {
         var r = new PadelRules("match", "golden", "3s", 6);

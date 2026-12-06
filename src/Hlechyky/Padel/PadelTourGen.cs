@@ -11,6 +11,8 @@ public sealed class PadelTMatch
     public int? Sa { get; set; }
     public int? Sb { get; set; }
     public string? Live { get; set; }
+    /// <summary>Хто подавав першим (pid) — щоб наступні матчі починали по черзі інші.</summary>
+    public string? Srv { get; set; }
     public string? By { get; set; }
     public DateTimeOffset? At { get; set; }
     /// <summary>У плей-оф: final | third (обидва в одному раунді на різних кортах); в групах — null.</summary>
@@ -138,17 +140,21 @@ public static class PadelTourGen
         Sit = sit,
     };
 
-    /// <summary>Усі раунди американо: 40 перезапусків, найкращий — без повторів напарників і з рівними суперниками.</summary>
-    public static List<PadelRound> Americano(IReadOnlyList<string> ids, int courts, int n, Random rnd) =>
-        Restarts(n, st => RoundAmericano(ids, courts, st, 250, rnd));
+    /// <summary>
+    /// Раунди американо: 40 перезапусків, найкращий — без повторів напарників і з рівними суперниками. Із
+    /// <paramref name="prefix"/> — продовження вже складених раундів (вони враховуються, але не повертаються).
+    /// </summary>
+    public static List<PadelRound> Americano(IReadOnlyList<string> ids, int courts, int n, Random rnd, IReadOnlyList<PadelRound>? prefix = null) =>
+        Restarts(n, st => RoundAmericano(ids, courts, st, 250, rnd), prefix);
 
-    static List<PadelRound> Restarts(int n, Func<Stats, PadelRound> round)
+    static List<PadelRound> Restarts(int n, Func<Stats, PadelRound> round, IReadOnlyList<PadelRound>? prefix = null)
     {
+        if (n <= 0) return [];
         List<PadelRound>? best = null;
         var bs = int.MaxValue;
         for (var a = 0; a < 40; a++)
         {
-            var st = new Stats();
+            var st = Stats.From(prefix ?? []);
             var rs = new List<PadelRound>();
             for (var r = 0; r < n; r++) { var x = round(st); rs.Add(x); st.Add(x); }
             var rep = st.Pc.Values.Sum(v => v > 1 ? v - 1 : 0);
@@ -188,8 +194,23 @@ public static class PadelTourGen
         return Make(best ?? [], sit);
     }
 
-    public static List<PadelRound> Mixed(IReadOnlyList<string> women, IReadOnlyList<string> men, int courts, int n, Random rnd) =>
-        Restarts(n, st => RoundMixed(women, men, courts, st, 250, rnd));
+    public static List<PadelRound> Mixed(IReadOnlyList<string> women, IReadOnlyList<string> men, int courts, int n, Random rnd,
+        IReadOnlyList<PadelRound>? prefix = null) =>
+        Restarts(n, st => RoundMixed(women, men, courts, st, 250, rnd), prefix);
+
+    /// <summary>Скільки кортів займе раунд міксту: на корт — дві жінки й двоє чоловіків.</summary>
+    public static int MixedCourts(int women, int men, int courts)
+    {
+        var k = Math.Min(Math.Min(women, men), courts * 2);
+        return (k - k % 2) / 2;
+    }
+
+    /// <summary>Раунд, розставлений руками: четвірки pid (перші двоє — пара, проти двох других), решта відпочиває.</summary>
+    public static PadelRound Manual(IReadOnlyList<string[]> matches, IReadOnlyList<string> ids)
+    {
+        var playing = matches.SelectMany(x => x).ToHashSet(StringComparer.Ordinal);
+        return Make([.. matches.Select(x => (new[] { x[0], x[1] }, new[] { x[2], x[3] }))], [.. ids.Where(p => !playing.Contains(p))]);
+    }
 
     /// <summary>Мексикано: за таблицею четвірками — 1+3 проти 2+4 (перший раунд — навмання).</summary>
     public static PadelRound Mexicano(IReadOnlyList<string> ids, int courts, Stats st, IReadOnlyList<string> order, Random rnd)
