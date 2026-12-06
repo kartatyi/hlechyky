@@ -241,3 +241,34 @@
 .tg-help { margin: 10px 0 0; padding-left: 18px; }
 .tg-help li { margin: 3px 0; }
 @media (max-width: 640px) { .tg-btns .tx { display: none; } }
+
+/* «🎙 Глек на корті»: що казати на цьому телефоні */
+.bd-bar .btn.on { box-shadow: inset 0 0 0 1px var(--accent); }
+.gk-sheet { display: flex; flex-direction: column; gap: 2px; }
+.gk-sw { display: flex; align-items: center; gap: 12px; padding: 9px 2px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.gk-sw > span { flex: 1; min-width: 0; }
+.gk-sw input { position: absolute; opacity: 0; pointer-events: none; }
+.gk-sw i { flex: none; width: 42px; height: 24px; border-radius: 999px; background: var(--panel3); position: relative; transition: background .15s; }
+.gk-sw i::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--text); transition: transform .15s; }
+.gk-sw input:checked + i { background: var(--accent); }
+.gk-sw input:checked + i::after { transform: translateX(18px); background: var(--ink); }
+.gk-sw input:focus-visible + i { outline: 2px solid var(--accent); outline-offset: 2px; }
+.gk-rest.off { opacity: .45; pointer-events: none; }
+.gk-pre { margin: 10px 0 4px; display: flex; }
+.gk-pre button { flex: 1; white-space: nowrap; padding-left: 6px; padding-right: 6px; }
+@media (max-width: 400px) { .gk-pre button { font-size: 13px; padding-left: 3px; padding-right: 3px; } }
+.gk-note { margin: 4px 0 6px; }
+.gk-test { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0 6px; }
+
+/* наступний раунд відкривається сам — картка над кнопками */
+.b-next { position: absolute; left: 10px; right: 10px; bottom: 74px; z-index: 4; padding: 10px 12px; border-radius: 14px;
+  background: var(--panel2); border: 1px solid var(--accent); box-shadow: 0 12px 34px rgba(0,0,0,.45); }
+.b-next .nx-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: space-between; }
+.b-next .nx-btns { display: flex; gap: 6px; }
+.b-next .nx-bar { height: 4px; border-radius: 2px; background: var(--panel3); margin: 8px 0 6px; overflow: hidden; }
+.b-next .nx-bar i { display: block; height: 100%; background: var(--accent); transition: width .25s linear; }
+.b-next .nx-vs { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-weight: 700; }
+.b-next .nx-p.a { color: var(--ta); } .b-next .nx-p.b { color: var(--tb); }
+.b-next .vs { font-size: 12px; opacity: .7; font-weight: 600; }
+.theme-court .b-next, .theme-led .b-next { color: var(--text); }
+@media (prefers-reduced-motion: reduce) { .b-next .nx-bar i, .gk-sw i, .gk-sw i::after { transition: none; } }

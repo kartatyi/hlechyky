@@ -22,7 +22,7 @@
 
   let host = null;
   let mode = 'list';          // list | board
-  let curId = null, cur = null, seq = 0, clipSeq = 0;
+  let curId = null, cur = null, seq = 0;
   let lists = { live: [], recent: [] };
   let tickT = 0, msgT = 0, statsFor = '';
   let gpRun = false;
@@ -180,7 +180,7 @@
       + '<div class="halves"><div class="half a" data-t="0"><div class="tn" id="tn0"></div><div class="pts" id="pts0">0</div><div class="gms" id="gm0"></div></div>'
       + '<div class="net"></div>'
       + '<div class="half b" data-t="1"><div class="tn" id="tn1"></div><div class="pts" id="pts1">0</div><div class="gms" id="gm1"></div></div></div>'
-      + '<div class="b-msg" id="bMsg"></div><div class="b-bar" id="bBar"></div></div>'
+      + '<div class="b-msg" id="bMsg"></div><div class="b-bar" id="bBar"></div><div class="b-next" id="bNext" hidden></div></div>'
       + '<div class="under"><div class="card glek"><div class="glek-av">🏺</div><div><b>Дядько Глек</b><div id="bdGlek" class="bd-glek muted"></div></div></div>'
       + '<div class="card"><div class="mom-h"><b>Хвиля матчу</b><span id="bdStreak" class="muted small"></span></div><div id="bdMom" class="mom-bars"></div></div></div>'
       + '<div id="bdAfter"></div>';
@@ -191,8 +191,9 @@
   function paintVoice() {
     const b = $('#bdVoice'); if (!b) return;
     const on = !!P.pref('voice');
-    b.innerHTML = on ? '🔊<span class="tx"> Глек каже</span>' : '🔇<span class="tx"> Глек мовчить</span>';
-    b.title = on ? 'Рахунок уголос на цьому пристрої — тиць, щоб вимкнути' : 'Озвучувати рахунок на цьому пристрої (голосом Остапа)';
+    b.innerHTML = (on ? '🎙' : '🔇') + '<span class="tx"> Глек</span>';
+    b.title = on ? 'Глек говорить на цьому телефоні — що саме казати' : 'Глек мовчить на цьому телефоні — тиць, щоб увімкнути й налаштувати';
+    b.classList.toggle('on', on);
   }
 
   function paint(flash) {
@@ -219,7 +220,7 @@
     let st = '', sc = '';
     if (m.status === 'abandoned') st = 'Скасовано';
     else if (s.over) st = s.winner < 0 ? 'Нічия' : '🏆 Кінець';
-    else if (!log.length) st = ctl ? 'Хто подає? Тиць на ім’я' : 'Зараз почнуть';
+    else if (!log.length) st = ctl && m.server ? 'Подає ' + slotName(m, m.server.slot) + ' · не той — тиць на ім’я' : 'Зараз почнуть';
     else if (m.hint) { st = m.hint.text; sc = m.hint.team === 0 ? 'ta' : m.hint.team === 1 ? 'tb' : ''; }
     else if (!pts && m.label.includes('AD')) { const t = m.label.indexOf('AD'); st = 'Перевага'; sc = t ? 'tb' : 'ta'; }
     else if (s.superTb) st = 'Супертайбрейк';
@@ -248,7 +249,8 @@
     const btn = (a, l, cls, title) => '<button type="button" class="btn sm' + (cls ? ' ' + cls : '') + '" data-act="' + a + '"' + (title ? ' title="' + title + '"' : '') + '>' + l + '</button>';
     let bar = '';
     // ⏳ і ✕ на телефоні — лише значком (.tx ховається): чотири кнопки в один рядок
-    if (ctl && m.status === 'live') bar = btn('undo', '↶ Скасувати') + btn('finish', '🏁 Завершити') + btn('until', '⏳<span class="tx"> Оренда</span>', 'ico', 'Оренда корту')
+    if (ctl && m.status === 'live') bar = btn('undo', '↶ Скасувати') + btn('recap', '🗣<span class="tx"> Скільки?</span>', 'ico', 'Глек скаже весь рахунок і хто подає')
+      + btn('finish', '🏁<span class="tx"> Завершити</span>', 'ico', 'Завершити матч') + btn('until', '⏳<span class="tx"> Оренда</span>', 'ico', 'Оренда корту')
       + btn('abandon', '✕<span class="tx"> Скасувати матч</span>', 'bad ico', 'Скасувати матч');
     else if (ctl && m.status === 'done' && m.tour) {
       // Матч турніру скінчився: не тупик — назад до таблиці або одразу наступний раунд цього корту на табло
@@ -262,6 +264,7 @@
     fit();
     after();
     holdWake();
+    autoNext();
   }
 
   /// Екран не гасне, поки ведеш живий матч: між розіграшами телефон лежить у руці, і будити його перед кожним очком
@@ -303,6 +306,41 @@
     tourOf = { id: t.id, t };
     if (mode === 'board' && cur.status === 'done') paint(false);
   });
+
+  // ------------------------------------------------------------------ наступний раунд сам
+
+  /// Матч турніру скінчився на очах цього телефона, а раунд дограли всі корти: за 20 с табло саме відкриває наступний
+  /// матч цього корту (Глек оголосить пари й подавача) — щоб весь турнір не підходити до телефона. «Стоп» — лишається
+  /// кнопка, як раніше.
+  const AUTO_S = 20;
+  let autoKey = '', autoAt = 0, autoT = 0, endedHere = '';
+  function autoNext() {
+    const box = $('#bNext'); if (!box) return;
+    const m = cur, stop = () => { clearInterval(autoT); autoT = 0; autoAt = 0; box.hidden = true; box.innerHTML = ''; };
+    const key = m && m.last ? m.id + ':' + m.last.seq : '';
+    const t = tourOf && tourOf.t, tr = m && m.tour;
+    const nx = m && tr && m.status === 'done' && canCtl(m) && endedHere === m.id && mode === 'board' ? nextFor(m) : null;
+    const round = nx && t && t.rounds[tr.round - 1];
+    if (!nx || !round || !round.matches.every((x) => x.sa != null && x.sb != null) || autoKey === 'stop:' + key) { stop(); return; }
+    if (autoKey !== key) { autoKey = key; autoAt = Date.now() + AUTO_S * 1000; }
+    const x = t.rounds[nx.round - 1].matches.find((y) => y.court === nx.court);
+    const nm = (pid) => { const p = (t.players || []).find((q) => q.pid === pid); return p ? p.name : P.name(pid); };
+    const side = (u, c) => u.map((pid) => '<span class="nx-p ' + c + '">' + esc(nm(pid)) + '</span>').join('');
+    const left = Math.max(0, Math.ceil((autoAt - Date.now()) / 1000));
+    box.hidden = false;
+    box.innerHTML = '<div class="nx-h"><b>▶ ' + esc(nx.label) + ' через <span id="bNxS">' + left + '</span> с</b>'
+      + '<span class="nx-btns"><button type="button" class="btn sm pri" data-auto="now">Зараз ▶</button><button type="button" class="btn sm" data-auto="stop">Стоп</button></span></div>'
+      + '<div class="nx-bar"><i id="bNxBar" style="width:' + Math.round(100 * left / AUTO_S) + '%"></i></div>'
+      + (x ? '<div class="nx-vs">' + side(x.a, 'a') + '<span class="vs">проти</span>' + side(x.b, 'b') + '</div>' : '');
+    clearInterval(autoT);
+    autoT = setInterval(() => {
+      if (mode !== 'board' || !cur || cur.id !== m.id || !$('#bNext')) { stop(); return; }   // пішли з табло — не тягнемо назад
+      const s = Math.max(0, Math.ceil((autoAt - Date.now()) / 1000)), el = $('#bNxS'), bar = $('#bNxBar');
+      if (el) el.textContent = s;
+      if (bar) bar.style.width = Math.round(100 * s / AUTO_S) + '%';
+      if (s <= 0) { stop(); autoKey = 'stop:' + key; nextOnBoard(); }
+    }, 250);
+  }
   async function nextOnBoard() {
     const nx = cur && cur.tour && nextFor(cur); if (!nx) return;
     const b = $('#bBar [data-act="next"]'); if (b) b.disabled = true;
@@ -365,36 +403,46 @@
     const m = cur;
     glek(m.status === 'abandoned' ? 'Цей матч скасували. Буває: пательня ще не розігрілась.'
       : m.state.over ? 'Матч скінчено. Цифри — нижче, висновки — кожен сам.'
-        : !(m.log || []).length ? (canCtl(m) ? 'Хто подає першим? Тицни на ім’я на табло — і поїхали.' : 'Зараз почнуть. Сідай зручніше — рахунок оновлюється сам.')
+        : !(m.log || []).length ? (canCtl(m) ? 'Першим подає ' + (m.server ? slotName(m, m.server.slot) : 'хтось') + ' — я вибрав по черзі. Не той — тицни на ім’я.' : 'Зараз почнуть. Сідай зручніше — рахунок оновлюється сам.')
           : canCtl(m) ? 'Рахую разом з вами. Тиць по половині — очко їй.' : 'Дивишся наживо — рахунок оновлюється сам.');
   }
 
   /// Нова дія (last.seq більший за бачений): повідомлення на табло, жарт Глека, голос. Той самий seq ще раз — це
-  /// сервер дослав кліп, що запізнився: тоді лише голос, і лише якщо кліпа для цього seq ще не було.
+  /// сервер дослав кліпи, що запізнились, або турнір дописав своє (перерва, хто веде): тоді лише голос.
   function onLast(m, initial) {
     const l = m.last;
     if (!l) return;
-    if (initial || l.seq < seq) { seq = Math.max(seq, l.seq); clipSeq = Math.max(clipSeq, seq); return; }
-    if (l.seq === seq) {
-      if (l.say && l.say.clip && clipSeq < l.seq) { clipSeq = l.seq; speak(l); }
+    if (initial || l.seq < seq) {
+      seq = Math.max(seq, l.seq);
+      // Щойно відкритий матч (наступний раунд відкрився сам чи «▶ на табло»): Глек оголошує пари й подавача
+      const fresh = initial && l.seq === 1 && (l.events || []).includes('start') && m.createdAt && Date.now() - new Date(m.createdAt).getTime() < 90e3;
+      if (fresh) say(l, true); else { vSeq = l.seq; vTaken = partsOf(l).length; }
       return;
     }
+    if (l.seq === seq) {
+      // Турнір дописав своє до кінця матчу (перерва, хто веде, п’єдестал) — жарт і в бульбашку
+      const nj = l.seq === vSeq ? partsOf(l).slice(vTaken).find((p) => p.k === 'joke' || p.k === 'table') : null;
+      if (nj) glek(nj.text);
+      say(l, false); return;
+    }
     seq = l.seq;
-    if (l.say && l.say.clip) clipSeq = l.seq;
     const ev = l.events || [];
-    if (ev.length && l.text) {
+    if (ev.includes('match') && m.tour) endedHere = m.id;
+    if (ev.length && l.text && !ev.includes('recap')) {
       const long = ev.includes('match') || ev.includes('clock10') || ev.includes('clock0') || ev.includes('abandon');
       boardMsg(l.text, long ? 4200 : ev.includes('undo') ? 1200 : 2300);
     }
     react(m, ev, l.text || '');
-    speak(l);
+    const g = gset(), joke = partsOf(l).find((p) => p.k === 'joke' && (p.lv || 1) <= Math.max(1, g.jokes));
+    if (joke) glek(joke.text);
+    say(l, true);
   }
 
   function react(m, ev, text) {
     const s = m.state, log = m.log || [], lt = log.length ? log[log.length - 1] : -1;
     const has = (k) => ev.includes(k);
     let gl = null;
-    if (has('start')) gl = 'Нова гра. Хто подає першим? Тиць на ім’я.';
+    if (has('start')) gl = 'Нова гра! Першим подає ' + (m.server ? slotName(m, m.server.slot) : 'хтось') + '. Не той — тиць на ім’я.';
     else if (has('abandon')) gl = 'Матч скасовано. Глек нічого не бачив і в літопис не пише.';
     else if (has('clock0')) gl = pickOne(GL.clock0);
     else if (has('clock10')) gl = pickOne(GL.clock10);
@@ -415,11 +463,105 @@
     if (gl) glek(gl);
   }
 
-  /// Голос на цьому пристрої: лише готовий кліп сервера (Остап); без кліпа — мовчимо
-  let audio = null;
-  function speak(l) {
-    if (!P.pref('voice') || !l.say || !l.say.clip) return;
-    try { if (audio) audio.pause(); audio = new Audio(l.say.clip); const p = audio.play(); if (p && p.catch) p.catch(() => {}); } catch { /* браузер не дав */ }
+  // ------------------------------------------------------------------ голос: Глек на корті
+
+  /// Що казати — налаштування цього телефона (говорить один, його й налаштовують). Частини фрази сервер позначає
+  /// видом (pt, srv, game…); жарт — ще й рівнем: 1 — і «Коментатор», 2 — лише «На повну».
+  const GK = [['pt', 'Рахунок після кожного очка'], ['srv', 'Хто подає'], ['game', 'Гейм і сет із рахунком'], ['ends', 'Зміна сторін'],
+    ['hint', 'Матч-бол, сет-бол, брейк-пойнт'], ['match', 'Старт і кінець матчу, п’єдестал'], ['pairs', 'Нові пари й хто відпочиває'],
+    ['table', 'Хто веде після раунду'], ['clock', 'Оренда: «10 хвилин», «скінчилась»']];
+  const PRESETS = [['judge', '⚖ Суддя', 0, ['table']], ['comm', '🎙 Коментатор', 1, ['table']], ['full', '🏺 На повну', 2, []]];
+  function gset() {
+    const g = P.pref('glek') || {};
+    return { jokes: g.jokes == null ? 1 : +g.jokes, off: Array.isArray(g.off) ? g.off : ['table'] };
+  }
+  const presetOf = (g) => (PRESETS.find((x) => x[2] === g.jokes && x[3].length === g.off.length && x[3].every((k) => g.off.includes(k))) || [])[0] || '';
+  const wants = (p, g) => p.k === 'ask' || (p.k === 'joke' ? (p.lv || 1) <= g.jokes : !g.off.includes(p.k));
+  const partsOf = (l) => !l || !l.say ? [] : l.say.parts || [{ k: 'pt', text: l.say.text, clip: l.say.clip }];
+
+  /// Черга частин: грають по одній, щойно кліп є (сервер досилає той самий seq з кліпами). Нова дія перебиває стару
+  /// фразу (крім годинника оренди — той стає в чергу); частина без кліпа довше 7 с — пропускаємо.
+  let audio = null, vq = [], vSeq = 0, vTaken = 0, vHead = 0, vT = 0;
+  function stopVoice() { vq = []; clearTimeout(vT); vT = 0; if (audio) { try { audio.pause(); } catch { /* */ } audio = null; } }
+  function say(l, fresh) {
+    if (fresh && l.seq !== vSeq) {
+      if (!(l.events || []).every((e) => /^clock/.test(e))) stopVoice();
+      vSeq = l.seq; vTaken = 0;
+    }
+    if (l.seq !== vSeq) return;
+    const parts = partsOf(l);
+    for (const it of vq) if (it.seq === l.seq && parts[it.i] && parts[it.i].clip) it.clip = parts[it.i].clip;
+    if (P.pref('voice')) { const g = gset(); for (let i = vTaken; i < parts.length; i++) if (wants(parts[i], g)) vq.push({ seq: l.seq, i, clip: parts[i].clip }); }
+    vTaken = Math.max(vTaken, parts.length);
+    pump();
+  }
+  function pump() {
+    clearTimeout(vT); vT = 0;
+    if (audio || !vq.length) return;
+    const it = vq[0];
+    if (!it.clip) {
+      if (!vHead || vHead.it !== it) vHead = { it, at: Date.now() };
+      if (Date.now() - vHead.at > 7000) { vq.shift(); pump(); return; }
+      vT = setTimeout(pump, 400); return;
+    }
+    vq.shift();
+    play(it.clip, () => pump());
+  }
+  function play(clip, done) {
+    try {
+      const a = audio = new Audio(clip);
+      const end = () => { if (audio === a) audio = null; done(); };
+      a.onended = end; a.onerror = end;
+      const p = a.play(); if (p && p.catch) p.catch(end);
+    } catch { audio = null; done(); }
+  }
+
+  function glekSheet() {
+    leaveFs();
+    const sh = P.sheet('🎙 Глек на корті', '<div class="gk-sheet" id="gkBody"></div>');
+    const el = sh.el;
+    let lastNote = '';
+    const draw = () => {
+      const g = gset(), on = !!P.pref('voice'), pr = presetOf(g);
+      const sw = (k, label, val) => '<label class="gk-sw"><span>' + label + '</span><input type="checkbox" data-gk="' + k + '"' + (val ? ' checked' : '') + '><i></i></label>';
+      el.querySelector('#gkBody').innerHTML = sw('voice', '<b>Говорити на цьому телефоні</b>', on)
+        + '<div class="gk-rest' + (on ? '' : ' off') + '"><div class="seg gk-pre">' + PRESETS.map(([k, l]) => '<button type="button" data-pre="' + k + '" class="' + (pr === k ? 'on' : '') + '">' + l + '</button>').join('') + '</div>'
+        + '<div class="muted small gk-note">' + (g.jokes === 0 ? 'Лише рахунок і оголошення — без жартів.' : g.jokes === 1 ? 'Жарт — на яскравих моментах: серія, камбек, брейк на сет, матч-бол.' : 'Підколює майже на кожній події, з іменами.') + '</div>'
+        + GK.map(([k, l]) => sw(k, l, !g.off.includes(k))).join('') + sw('joke', 'Жарти й підколки', g.jokes > 0)
+        + '<div class="gk-test"><button type="button" class="btn sm" data-gktest>▶ Перевірити голос</button><span class="muted small" id="gkTest">' + esc(lastNote) + '</span></div></div>'
+        + '<div class="muted small gk-note">Говорить лише той телефон, де це ввімкнено, — тримайте його біля корту гучніше. «🗣 Скільки?» на табло — весь рахунок і хто подає.</div>';
+    };
+    const save = (g) => { P.pref('glek', g); draw(); };
+    el.addEventListener('change', (e) => {
+      const c = e.target.closest('[data-gk]'); if (!c) return;
+      const k = c.dataset.gk, g = gset();
+      if (k === 'voice') { P.pref('voice', c.checked); paintVoice(); if (c.checked) test(); draw(); return; }
+      if (k === 'joke') { g.jokes = c.checked ? 1 : 0; save(g); return; }
+      g.off = c.checked ? g.off.filter((x) => x !== k) : g.off.concat(k);
+      save(g);
+    });
+    el.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pre]');
+      if (b) { const x = PRESETS.find((y) => y[0] === b.dataset.pre); save({ jokes: x[2], off: x[3].slice() }); return; }
+      if (e.target.closest('[data-gktest]')) test();
+    });
+    let tries = 0;
+    // підпис шукаємо щоразу: шторка могла перемалюватись, поки чекали відповідь
+    const note = (x) => { lastNote = x; const o = el.querySelector('#gkTest'); if (o) o.textContent = x; };
+    async function test() {
+      let r; try { r = await (await fetch('/api/padel/voice-test', { credentials: 'same-origin' })).json(); } catch { r = null; }
+      if (!r || !r.on) { note(r ? 'Голос на сервері вимкнено' : 'Сервер не відповів'); return; }
+      if (!r.clip) {
+        note('Глек прочищає горло…');
+        if (++tries < 12) setTimeout(test, 700); else note('Не озвучилось — спробуй ще раз');
+        return;
+      }
+      tries = 0;
+      note('«' + r.text + '»');
+      stopVoice();
+      play(r.clip, () => pump());
+    }
+    draw();
   }
 
   function apply(m) {
@@ -531,7 +673,7 @@
 
   async function openMatch(id) {
     mode = 'board';
-    if (curId !== id) { curId = id; cur = null; seq = 0; clipSeq = 0; statsFor = ''; tourOf = null; }
+    if (curId !== id) { curId = id; cur = null; seq = 0; statsFor = ''; tourOf = null; vSeq = 0; vTaken = 0; }
     shell();
     let m;
     try { m = await P.api('matches/' + encodeURIComponent(id)); }
@@ -561,8 +703,9 @@
       const k = a.dataset.act;
       if (k === 'fs') toggleFs();
       else if (k === 'tags') tagsSheet();
-      else if (k === 'voice') { P.pref('voice', !P.pref('voice')); paintVoice(); P.toast(P.pref('voice') ? '🔊 Глек оголошує рахунок на цьому пристрої' : '🔇 Глек мовчить'); }
+      else if (k === 'voice') glekSheet();
       else if (k === 'undo') act('undo');
+      else if (k === 'recap') act('recap');
       else if (k === 'until') untilSheet();
       else if (k === 'again') again();
       else if (k === 'tour') { if (cur && cur.tour) P.go('tour', cur.tour.id); }
@@ -572,6 +715,13 @@
       return;
     }
     if (mode !== 'board' || !cur || !canCtl(cur)) return;
+    const au = e.target.closest('[data-auto]');
+    if (au) {
+      const key = cur.last ? cur.id + ':' + cur.last.seq : '';
+      autoKey = 'stop:' + key; autoNext();
+      if (au.dataset.auto === 'now') nextOnBoard();
+      return;
+    }
     const pn = e.target.closest('.pn[data-slot]');
     if (pn) { if (cur.status === 'live') act('serve', { slot: pn.dataset.slot }); return; }
     const half = e.target.closest('.half[data-t]');
@@ -587,23 +737,24 @@
     if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); point(0); }
     else if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); point(1); }
     else if (e.code === 'KeyZ') { e.preventDefault(); act('undo'); }
+    else if (e.code === 'KeyS') { e.preventDefault(); act('recap'); }
   });
   document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) unwake(); });
   /// Екран можна гасити, лише коли на табло не тиснуть брелоки: згаслий телефон їх не чує
   function unwake() { if (!(mode === 'board' && T.live())) P.wake(false); }
 
-  // Геймпад: LB — очко першим, RB — другим (і хрестовина ←/→), B — скасувати
+  // Геймпад: LB — очко першим, RB — другим (і хрестовина ←/→), B — скасувати, Y — «Скільки?»
   function gpLoop() {
     const pads = [...(navigator.getGamepads ? navigator.getGamepads() : [])].filter(Boolean);
     if (!pads.length) { gpRun = false; return; }
-    const map = [[4, 0], [5, 1], [14, 0], [15, 1], [1, 'undo']];
+    const map = [[4, 0], [5, 1], [14, 0], [15, 1], [1, 'undo'], [3, 'recap']];
     // Кермо (передачі КПП — ті самі кнопки 12–18) і пад, коли вікно не в фокусі, очок не дають
     const off = !document.hasFocus();
     for (const p of pads) {
       if (/wheel|racing|pedal|shifter/i.test(p.id || '')) continue;
       for (const [i, a] of map) {
         const pr = !!(p.buttons[i] && p.buttons[i].pressed), k = p.index + ':' + i;
-        if (pr && !gpPrev[k] && !off && mode === 'board' && visible() && !document.querySelector('.pd-sheet-bg')) { if (a === 'undo') act('undo'); else point(a); }
+        if (pr && !gpPrev[k] && !off && mode === 'board' && visible() && !document.querySelector('.pd-sheet-bg')) { if (a === 'undo' || a === 'recap') act(a); else point(a); }
         gpPrev[k] = pr;
       }
     }

@@ -95,6 +95,8 @@ public sealed class PadelTourTests : IDisposable
             foreach (var side in new[] { Side(m, "a"), Side(m, "b") })
                 Assert.Equal(1, side.Count(women.Contains));
         Assert.All(men, x => Assert.Equal(1, rounds.Count(r => r.GetProperty("sit").EnumerateArray().Any(s => s.GetString() == x))));
+        // Хто дівчата — у виді турніру: розстановка руками міняє дівчину з дівчиною, хлопця з хлопцем
+        Assert.Equal(women, t.GetProperty("women").EnumerateArray().Select(x => x.GetString()).ToArray());
         Assert.NotNull(_r.Tours.Create(Who("Влад"), new("mixed", null, Ps(6), null, [U("Оля")], 1, null, null, 2, 2, null)).Error);
     }
 

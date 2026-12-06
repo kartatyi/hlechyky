@@ -1,6 +1,7 @@
 'use strict';
 // Турніри Падельні: живі й минулі, створення (шість форматів, гравці чи пари, ♀ для міксту, корти, матч до/на час,
-// оренда → порада сервера /plan), раунди вкладками з кортами й рахунком, «▶ вести на табло», таблиця зі стрілками,
+// оренда → порада сервера /plan, пари першого раунду — жереб чи руками), раунди вкладками з кортами й рахунком,
+// «🎲 Інші пари» й «✋ Розставити» для ще не початого раунду, «▶ вести на табло», таблиця зі стрілками,
 // групи й сітка плей-оф, п'єдестал і нагороди, «📺 Таблиця на екран». Пари, таблицю, «середнє» й нагороди рахує
 // сервер (PadelTours/PadelTourGen) — тут лише показуємо його вид і вносимо рахунок.
 (function () {
@@ -61,7 +62,7 @@
   async function openNew(gid) {
     if (!P.me.account && !P.me.admin) { P.toast('Турнір заводять лише акаунти — увійди на головній'); P.go('tour'); return; }
     mode = 'new';
-    F = { fmt: 'americano', players: [], women: [], courts: 2, total: '24', minutes: 12, booking: 1.5, rounds: 6, manual: false, plan: null, gathering: '', gath: [] };
+    F = { fmt: 'americano', players: [], women: [], courts: 2, total: '24', minutes: 12, booking: 1.5, rounds: 6, manual: false, plan: null, gathering: '', gath: [], arr: 'draw', A: null };
     host.innerHTML = '<div class="card empty">Розкладаю сітку на серветці…</div>';
     try { F.gath = (await P.api('gatherings')).upcoming || []; } catch { F.gath = []; }
     if (gid) {
@@ -96,6 +97,7 @@
       + '<div class="row3"><div class="field" style="flex:1;min-width:200px"><label>Назва</label><input class="inp" id="tnTitle" maxlength="60" placeholder="сама складеться: «'
       + esc((FMT[F.fmt] || [])[2] || 'Турнір') + ' …»"></div>'
       + '<div class="field"><label>Збір</label><select class="inp" id="tnG"><option value="">без збору</option>' + F.gath.map(gOpt).join('') + '</select></div></div>'
+      + '<div id="tnArr"></div>'
       + '<div class="tsum" id="tnSum"></div>'
       + '<div class="tgo"><button type="button" class="btn pri big" id="tnGo">Почати турнір →</button></div>'
       + '</div>';
@@ -136,7 +138,86 @@
     const p = F.plan;
     $('#tnRdAuto').innerHTML = F.manual && p ? '<button type="button" class="btn xs ghost" data-rdauto>як раджу (' + p.rec + ')</button>' : '';
     $('#tnSum').innerHTML = summary();
+    paintArr();
     clearTimeout(planT); planT = setTimeout(loadPlan, 150);
+  }
+
+  /// «Пари першого раунду»: 🎲 жереб (сервер) чи ✋ руками — четвірки на кортах, решта відпочиває
+  function firstCourts() {
+    if (F.fmt === 'mixed') { const w = F.women.length, k = Math.min(w, F.players.length - w, F.courts * 2); return (k - k % 2) / 2; }
+    return Math.min(F.courts, Math.floor(F.players.length / 4));
+  }
+  function paintArr() {
+    const box = $('#tnArr'); if (!box) return;
+    const k = pairFmt(F.fmt) ? 0 : firstCourts();
+    if (!k) { box.innerHTML = ''; return; }
+    let html = '<div class="field"><label>Пари першого раунду</label>' + seg('arr', [['draw', '🎲 Жереб'], ['hand', '✋ Розставлю сам']], F.arr) + '</div>';
+    if (F.arr === 'hand') {
+      const women = F.fmt === 'mixed' ? F.women : null, key = F.players.join('|') + '#' + k + '#' + (women || []).join('|');
+      if (!F.A || F.A.key !== key) {
+        const was = F.A ? F.A.quads.flat().concat(F.A.sit).filter((p) => F.players.includes(p)) : [];
+        F.A = arrSeed(was.concat(F.players.filter((p) => !was.includes(p))), k, women);
+        F.A.key = key;
+      }
+      html += arrHtml(F.A, P.name);
+    }
+    box.innerHTML = html;
+  }
+
+  // ------------------------------------------------------------------ пари руками: тиць-тиць — помінялись
+
+  /// Четвірки [a0, a1, b0, b1] (перші двоє — пара, проти двох других) і хто відпочиває. Мікст: у парі ♀ + ♂.
+  function arrSeed(ids, k, women) {
+    const quads = [];
+    if (women) {
+      const w = ids.filter((p) => women.includes(p)), m = ids.filter((p) => !women.includes(p));
+      for (let i = 0; i < k; i++) quads.push([w[2 * i], m[2 * i], w[2 * i + 1], m[2 * i + 1]]);
+    } else for (let i = 0; i < k; i++) quads.push(ids.slice(4 * i, 4 * i + 4));
+    const used = new Set(quads.flat());
+    return { quads, sit: ids.filter((p) => !used.has(p)), women, sel: null };
+  }
+  function arrHtml(A, nm) {
+    const cell = (pid, pos) => '<button type="button" class="ar-p' + (A.sel === pos ? ' sel' : '') + '" data-ar="' + pos + '">' + P.av(nm(pid))
+      + '<span>' + esc(nm(pid)) + (A.women && A.women.includes(pid) ? ' ♀' : '') + '</span></button>';
+    return '<div class="ar">' + A.quads.map((q, ci) => '<div class="ar-court"><b>Корт ' + (ci + 1) + '</b><div class="ar-side a">' + cell(q[0], ci + ':0') + cell(q[1], ci + ':1')
+      + '</div><span class="ar-vs">проти</span><div class="ar-side b">' + cell(q[2], ci + ':2') + cell(q[3], ci + ':3') + '</div></div>').join('')
+      + (A.sit.length ? '<div class="ar-sit"><b>🪑 Відпочива' + (A.sit.length > 1 ? 'ють' : 'є') + '</b>' + A.sit.map((p, i) => cell(p, 's:' + i)).join('') + '</div>' : '')
+      + '<div class="muted small">Тиць по гравцю, потім по іншому — помінялись місцями' + (A.women ? ' (дівчина з дівчиною, хлопець із хлопцем)' : '') + '.</div></div>';
+  }
+  const arrAt = (A, pos) => pos.split(':').map((x, i) => i ? +x : x);
+  const arrGet = (A, pos) => { const [c, i] = arrAt(A, pos); return c === 's' ? A.sit[i] : A.quads[+c][i]; };
+  const arrSet = (A, pos, v) => { const [c, i] = arrAt(A, pos); if (c === 's') A.sit[i] = v; else A.quads[+c][i] = v; };
+  /// Перший тиць — вибрав, другий — обмін (той самий — зняти вибір)
+  function arrTap(A, pos) {
+    if (!A.sel || A.sel === pos) { A.sel = A.sel === pos ? null : pos; return; }
+    const x = arrGet(A, A.sel), y = arrGet(A, pos);
+    if (A.women && A.women.includes(x) !== A.women.includes(y)) { P.toast('У міксті пара — дівчина й хлопець: міняй дівчину з дівчиною, хлопця з хлопцем'); A.sel = pos; return; }
+    arrSet(A, A.sel, y); arrSet(A, pos, x); A.sel = null;
+  }
+
+  /// Раунд, який ще не почали (нема ні рахунку, ні табло), пари в ньому можна перетасувати чи розставити руками:
+  /// американо й мікст — будь-який (решта ще не початих складеться наново), мексикано й король — лише перший
+  const canArrange = (t, i) => {
+    const r = t.rounds[i];
+    return t.status === 'live' && isOrg(t) && !t.pairs && !!r && r.ready && !r.stage && r.matches.length > 0
+      && !r.matches.some((m) => scored(m) || m.live) && (t.format === 'americano' || t.format === 'mixed' || i === 0);
+  };
+  function arrangeSheet(i) {
+    const t = cur, r = t.rounds[i], nm = names(t);
+    const A = { quads: r.matches.map((m) => m.a.concat(m.b)), sit: (r.sit || []).slice(), women: t.format === 'mixed' ? t.women || [] : null, sel: null };
+    const sh = P.sheet('✋ Пари · ' + roundName(t, i), '<div id="arBody"></div><div class="tgo"><button type="button" class="btn" data-no>Скасувати</button>'
+      + '<button type="button" class="btn pri" data-yes>Так і граємо</button></div>');
+    const draw = () => { sh.el.querySelector('#arBody').innerHTML = arrHtml(A, nm); };
+    sh.el.addEventListener('click', async (e) => {
+      const c = e.target.closest('[data-ar]');
+      if (c) { arrTap(A, c.dataset.ar); draw(); return; }
+      if (e.target.closest('[data-no]')) { sh.close(); return; }
+      if (e.target.closest('[data-yes]')) {
+        const r2 = await tourAct('arrange', { round: i + 1, matches: A.quads });
+        if (r2) { sh.close(); P.toast('✋ Пари розставлено' + (t.format === 'americano' || t.format === 'mixed' ? ' — наступні раунди складено наново' : '')); }
+      }
+    });
+    draw();
   }
 
   function summary() {
@@ -185,6 +266,7 @@
     if (F.fmt === 'mixed') body.women = F.women.slice();
     if (F.total === 'time') body.minutes = F.minutes;
     if (F.fmt !== 'groups') body.rounds = F.rounds;
+    if (F.arr === 'hand' && F.A && !pair && firstCourts()) body.first = F.A.quads.map((q) => q.slice());
     const title = $('#tnTitle').value.trim(); if (title) body.title = title;
     const g = $('#tnG').value; if (g) body.gathering = g;
     const go = $('#tnGo'); go.disabled = true;
@@ -322,6 +404,8 @@
     }).join('')
       + (r.sit && r.sit.length ? '<div class="sitrow">🪑 Відпочива' + (r.sit.length > 1 ? 'ють' : 'є') + ': ' + r.sit.map((pid) => '<span class="pp">' + P.av(nm(pid)) + esc(nm(pid)) + '</span>').join('')
         + ' <span class="muted">— без очок</span></div>' : '')
+      + (canArrange(t, i) ? '<div class="ract ar-acts"><button type="button" class="btn sm" data-arr="shuffle">🎲 Інші пари</button>'
+        + '<button type="button" class="btn sm" data-arr="hand">✋ Розставити</button><span class="muted small">поки раунд не почали</span></div>' : '')
       + nextHtml(t, i, nm)
       + (t.status === 'live' && r.matches.some((m) => canEdit(t, m))
         ? '<div class="muted hint">' + (tot ? 'Вписуєш одне число — друге ставиться саме: разом завжди ' + tot + '.' : 'Впиши обидва числа' + (r.stage && r.stage !== 'group' ? ' — у плей-оф нічиєї нема.' : ' — нічия теж буває.')) + '</div>'
@@ -472,8 +556,11 @@
       const k = sb.parentElement.dataset.k, v = sb.dataset.v;
       F[k] = k === 'courts' ? +v : k === 'booking' ? +v : v;
       for (const x of sb.parentElement.children) x.classList.toggle('on', x === sb);
+      if (k === 'arr') { paintArr(); return; }
       F.plan = null; paintNew(); return;
     }
+    const ar = el.closest('[data-ar]');
+    if (ar && mode === 'new' && F.A) { arrTap(F.A, ar.dataset.ar); paintArr(); return; }
     if (el.closest('[data-min]') && mode === 'new') { F.minutes = Math.min(20, Math.max(10, F.minutes + +el.closest('[data-min]').dataset.min)); F.plan = null; paintNew(); return; }
     if (el.closest('[data-rd]') && mode === 'new') { F.rounds = Math.min(60, Math.max(1, F.rounds + +el.closest('[data-rd]').dataset.rd)); F.manual = true; paintNew(); return; }
     if (el.closest('[data-rdauto]') && mode === 'new') { F.manual = false; if (F.plan) F.rounds = F.plan.rec; paintNew(); return; }
@@ -482,6 +569,13 @@
     if (el.closest('#tnGo')) { create(); return; }
     const rt = el.closest('[data-ri]');
     if (rt && cur) { selR[cur.id] = +rt.dataset.ri; renderTour(); return; }
+    const arb = el.closest('[data-arr]');
+    if (arb && cur) {
+      const i = selR[cur.id];
+      if (arb.dataset.arr === 'hand') arrangeSheet(i);
+      else tourAct('arrange', { round: i + 1, shuffle: true }).then((r) => { if (r) P.toast('🎲 Нові пари' + (cur.format === 'americano' || cur.format === 'mixed' ? ' — і наступні раунди теж' : '')); });
+      return;
+    }
     const bd = el.closest('[data-board]');
     if (bd) { P.go('board', bd.dataset.board); return; }
     const lv = el.closest('[data-live]');
