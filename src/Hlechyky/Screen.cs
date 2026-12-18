@@ -12,9 +12,24 @@ namespace Hlechyky;
 /// Що зараз має показувати екран: колір — коди каналів <see cref="R"/>, <see cref="G"/>, <see cref="B"/> по 0–1023,
 /// яскравість 0–100, калібровка. Пресет — лише спосіб поставити готові R/G/B, у стані його нема. <see cref="Rev"/>
 /// росте з кожною зміною: так екран бачить, що щось змінилось, і не перемальовує те саме.
+/// <see cref="Buttons"/> — свої кнопки (null — старий стан, ще без них: одна типова); <see cref="Presses"/> — натиски, яких
+/// програма ще не виконала (черга, старші першими).
 /// </summary>
 public sealed record ScreenState(long Rev, int Brightness, int R, int G, int B, bool Calibration, DateTimeOffset? UpdatedAt, string? By,
-    ScreenMeasureAsk? Measure = null);
+    ScreenMeasureAsk? Measure = null, IReadOnlyList<ScreenButton>? Buttons = null, IReadOnlyList<ScreenPress>? Presses = null);
+
+/// <summary>Своя кнопка: <see cref="Id"/> (b1, b2…) — для програми, ніколи не перевикористовується; <see cref="Name"/> — для людей.</summary>
+public sealed record ScreenButton(string Id, string Name);
+
+/// <summary>
+/// Натиск своєї кнопки, якого програма ще не виконала: номер <see cref="Seq"/> росте з кожним натиском. <see cref="From"/> —
+/// чим тиснули: site (на сторінці), tag (Bluetooth-брелок), key (клавіша — USB-кнопка чи педаль).
+/// </summary>
+public sealed record ScreenPress(long Seq, string Id, string Name, DateTimeOffset At, string? By, string From);
+
+/// <summary>Останній натиск кнопки для сторінки: <see cref="Ok"/> null — програма ще не відповіла; <see cref="Text"/> — що сказала.</summary>
+public sealed record ScreenPressed(long Seq, string Id, DateTimeOffset At, string? By, string From, bool? Ok = null, string? Text = null,
+    DateTimeOffset? DoneAt = null);
 
 /// <summary>Що міняє адмін; чого нема (null) — лишається як було. <see cref="Preset"/> ставить його R/G/B, канал, переданий разом із ним, важливіший.</summary>
 public sealed record ScreenPatch(int? Brightness = null, int? R = null, int? G = null, int? B = null, string? Preset = null, bool? Calibration = null);
@@ -37,8 +52,14 @@ public sealed record ScreenMeasureAsk(long Id, DateTimeOffset At, string? By, in
 public sealed record ScreenMeasure(long Id, double X, double Y, double K, DateTimeOffset At, int Brightness, int R, int G, int B, bool Calibration,
     DateTimeOffset? AskedAt = null, bool Changed = false, double? Lum = null);
 
-/// <summary>Що пише програма екрана: температуру (°C) і/або вимір кольору. Чого нема — не чіпаємо.</summary>
-public sealed record ScreenReport(double? Temperature = null, ScreenMeasureReport? Measure = null);
+/// <summary>Що пише програма екрана: температуру (°C), вимір кольору, «натиск виконано». Чого нема — не чіпаємо.</summary>
+public sealed record ScreenReport(double? Temperature = null, ScreenMeasureReport? Measure = null, ScreenDoneReport? Done = null);
+
+/// <summary>
+/// Програма виконала натиск <see cref="Seq"/> (нема — найстаріший у черзі): <see cref="Ok"/> (типово true) і що сказати
+/// людям (<see cref="Text"/>, необов'язково).
+/// </summary>
+public sealed record ScreenDoneReport(long? Seq = null, bool? Ok = null, string? Text = null);
 
 /// <summary>Вимір у звіті. <see cref="Id"/> — з запиту (<c>measure.id</c> у стані); нема — відповідь на поточний запит або вимір «сам».</summary>
 /// <see cref="Lum"/> (або <see cref="Luminance"/>) — яскравість з колориметра, кд/м², необов'язкова.
@@ -73,6 +94,18 @@ public sealed class Screen
     public static readonly TimeSpan SeenFresh = TimeSpan.FromSeconds(70);
     /// <summary>Скільки останніх вимірів кольору пам'ятаємо (новіші — першими).</summary>
     public const int MaxMeasures = 20;
+    /// <summary>Скільки своїх кнопок можна завести і скільки символів у назві.</summary>
+    public const int MaxButtons = 12, MaxButtonName = 40;
+    /// <summary>Кнопка, з якою починаємо (і яку бачить старий стан, де кнопок ще не було).</summary>
+    public static readonly ScreenButton FirstButton = new("b1", "⚡ Дія");
+    /// <summary>
+    /// Натиск, який програма не забрала за стільки, при наступному натиску вже не чекає: програма була вимкнена — вчорашній
+    /// «знімок» їй ні до чого. Черга — не довша за <see cref="MaxPresses"/>.
+    /// </summary>
+    public static readonly TimeSpan PressStale = TimeSpan.FromMinutes(5);
+    public const int MaxPresses = 20;
+    /// <summary>Що програма може сказати про виконаний натиск — не довше за стільки символів.</summary>
+    public const int MaxDoneText = 200;
     /// <summary>Та сама температура частіше за це адмінам не розсилається (змінилась — розсилаємо одразу).</summary>
     static readonly TimeSpan TempEcho = TimeSpan.FromSeconds(15);
 
@@ -100,6 +133,9 @@ public sealed class Screen
     readonly List<ScreenMeasure> _measures = [];
     (double Value, DateTimeOffset At)? _temp;   // остання температура від програми — лише в пам'яті
     DateTimeOffset _tempEchoAt;
+    long _pressSeq;            // номер останнього натиску своєї кнопки
+    int _buttonSeq;            // номер останньої заведеної кнопки (b1, b2…): прибрану не перевикористовуємо
+    readonly Dictionary<string, ScreenPressed> _pressed = [];   // останній натиск кожної кнопки — для сторінки
 
     /// <summary>Комусь із адмінів сказати «екран змінився» (у проді — подія хаба <c>screen</c>).</summary>
     public event Action<object>? AdminChanged;
@@ -120,10 +156,19 @@ public sealed class Screen
         _key = string.IsNullOrEmpty(saved?.Key) ? NewKey() : saved!.Key!;
         _measureSeq = Math.Max(saved?.MeasureSeq ?? 0, _state.Measure?.Id ?? 0);
         if (saved?.Measures is { } ms) _measures.AddRange(ms.Take(MaxMeasures));
+        if (_state.Buttons is null) _state = _state with { Buttons = [FirstButton] };
+        _buttonSeq = Math.Max(saved?.ButtonSeq ?? 0, _state.Buttons!.Select(b => NumOf(b.Id)).DefaultIfEmpty(0).Max());
+        _pressSeq = Math.Max(saved?.PressSeq ?? 0, _state.Presses?.Select(p => p.Seq).DefaultIfEmpty(0).Max() ?? 0);
+        if (saved?.Pressed is { } pr)
+            foreach (var p in pr) if (_state.Buttons!.Any(b => b.Id == p.Id)) _pressed[p.Id] = p;
         if (saved?.Key != _key) Save();
     }
 
-    sealed record Saved(ScreenState? State, string? Key, long MeasureSeq = 0, List<ScreenMeasure>? Measures = null);
+    sealed record Saved(ScreenState? State, string? Key, long MeasureSeq = 0, List<ScreenMeasure>? Measures = null,
+        int ButtonSeq = 0, long PressSeq = 0, List<ScreenPressed>? Pressed = null);
+
+    /// <summary>b7 → 7; інше — 0.</summary>
+    static int NumOf(string id) => id.Length > 1 && id[0] == 'b' && int.TryParse(id.AsSpan(1), out var n) ? n : 0;
 
     /// <summary>
     /// До 12.11 колір був одним числом <c>Color</c> плюс <c>Preset</c>. Тепер — R/G/B: пресет перекладаємо в його коди,
@@ -233,13 +278,92 @@ public sealed class Screen
         return true;
     }
 
+    /// <summary>Нова зміна стану: Rev+1, розбудити тих, хто чекає. Лише під <c>_gate</c>; повертає старий сигнал — його звільнити вже поза замком.</summary>
+    TaskCompletionSource BumpLocked(ScreenState next)
+    {
+        _state = next with { Rev = _state.Rev + 1 };
+        var old = _changed;
+        _changed = NewSignal();
+        return old;
+    }
+
     /// <summary>
-    /// Звіт програми: температура (°C, лише в пам'яті) і/або вимір кольору. Вимір із номером поточного запиту знімає
+    /// Свої кнопки — весь список одразу, у такому порядку, як на сторінці. Кнопка з <c>Id</c> — наявна (перейменувати),
+    /// без — нова (отримує наступний bN). Кого в списку нема — прибрана. Помилка — текст, інакше null.
+    /// </summary>
+    public string? SetButtons(IReadOnlyList<(string? Id, string? Name)> list, string by)
+    {
+        if (list.Count > MaxButtons) return $"Кнопок — не більше {MaxButtons}";
+        TaskCompletionSource old;
+        lock (_gate)
+        {
+            var was = _state.Buttons ?? [];
+            var seq = _buttonSeq;
+            var next = new List<ScreenButton>();
+            foreach (var (id, rawName) in list)
+            {
+                var name = (rawName ?? "").Trim();
+                if (name.Length == 0) return "У кнопки має бути назва";
+                if (name.Length > MaxButtonName) return $"Назва кнопки — до {MaxButtonName} символів";
+                if (string.IsNullOrEmpty(id)) { next.Add(new ScreenButton("b" + ++seq, name)); continue; }
+                if (!was.Any(b => b.Id == id)) return "Нема такої кнопки: " + id;
+                if (next.Any(b => b.Id == id)) return "Кнопка двічі: " + id;
+                next.Add(new ScreenButton(id, name));
+            }
+            if (next.SequenceEqual(was)) return null;
+            _buttonSeq = seq;
+            foreach (var gone in _pressed.Keys.Where(k => !next.Any(b => b.Id == k)).ToList()) _pressed.Remove(gone);
+            // натиски прибраної кнопки програмі вже ні до чого
+            var presses = (_state.Presses ?? []).Where(p => next.Any(b => b.Id == p.Id)).ToList();
+            old = BumpLocked(_state with { Buttons = next, Presses = presses, UpdatedAt = _clock.UtcNow, By = by });
+        }
+        old.TrySetResult();
+        Save();
+        AdminChanged?.Invoke(AdminView(withKey: false));
+        return null;
+    }
+
+    /// <summary>
+    /// Натиснули свою кнопку <paramref name="id"/> (<paramref name="from"/>: site | tag | key): натиск стає в чергу програмі
+    /// (у стані — <c>presses</c>). Застарілі (<see cref="PressStale"/>) з черги випадають. Помилка — текст, інакше null.
+    /// </summary>
+    public string? Press(string? id, string? from, string by)
+    {
+        from = from is "tag" or "key" ? from : "site";
+        TaskCompletionSource old;
+        lock (_gate)
+        {
+            var btn = (_state.Buttons ?? []).FirstOrDefault(b => b.Id == id);
+            if (btn is null) return "Нема такої кнопки: " + id;
+            var now = _clock.UtcNow;
+            var queue = new List<ScreenPress>();
+            foreach (var p in _state.Presses ?? [])
+            {
+                if (now - p.At < PressStale) { queue.Add(p); continue; }
+                if (_pressed.TryGetValue(p.Id, out var last) && last.Seq == p.Seq)
+                    _pressed[p.Id] = last with { Ok = false, Text = "програма не забрала натиск", DoneAt = now };
+            }
+            var press = new ScreenPress(++_pressSeq, btn.Id, btn.Name, now, by, from);
+            queue.Add(press);
+            if (queue.Count > MaxPresses) queue.RemoveRange(0, queue.Count - MaxPresses);
+            _pressed[btn.Id] = new ScreenPressed(press.Seq, btn.Id, now, by, from);
+            old = BumpLocked(_state with { Presses = queue });
+        }
+        old.TrySetResult();
+        Save();
+        AdminChanged?.Invoke(AdminView(withKey: false));
+        return null;
+    }
+
+    /// <summary>
+    /// Звіт програми: температура (°C, лише в пам'яті), вимір кольору і/або «натиск виконано». Вимір із номером поточного запиту знімає
     /// запит зі стану (екран дізнається, що відповідь дійшла). Помилка — текст, інакше null.
     /// </summary>
     public string? Report(ScreenReport r)
     {
-        if (r.Temperature is null && r.Measure is null) return "Порожній звіт: чекаю temperature і/або measure";
+        if (r.Temperature is null && r.Measure is null && r.Done is null) return "Порожній звіт: чекаю temperature, measure чи done";
+        if (r.Done is { Seq: < 1 }) return "done.seq — номер натиску з presses";
+        var doneText = r.Done?.Text?.Trim() is { Length: > 0 } dt ? (dt.Length > MaxDoneText ? dt[..MaxDoneText] + "…" : dt) : null;
         if (r.Temperature is { } t && (!double.IsFinite(t) || t < -100 || t > 300)) return "temperature — градуси Цельсія, від −100 до 300";
         double x = 0, y = 0, k = 0;
         double? lum = null;
@@ -258,11 +382,30 @@ public sealed class Screen
         lock (_gate)
         {
             var now = _clock.UtcNow;
-            if (r.Measure is { } rm)
+            // Спершу перевірки обох частин — щоб помилка в одній не лишила другу напівзробленою.
+            var pending = _state.Measure;
+            var id = r.Measure is { } m0 ? m0.Id ?? pending?.Id ?? 0 : 0;
+            if (r.Measure is not null && (id < 0 || id > _measureSeq)) return "Нема такого запиту виміру: " + id;
+            var queue = _state.Presses ?? [];
+            long seq = 0;
+            ScreenPress? press = null;
+            ScreenPressed? last = null;
+            if (r.Done is not null)
             {
-                var pending = _state.Measure;
-                var id = rm.Id ?? pending?.Id ?? 0;
-                if (id < 0 || id > _measureSeq) return "Нема такого запиту виміру: " + id;
+                seq = r.Done.Seq ?? (queue.Count > 0 ? queue[0].Seq : 0);
+                press = queue.FirstOrDefault(p => p.Seq == seq);
+                // натиску вже нема в черзі (застарів, кнопку прибрали), а сторінка ще його показує — теж скажемо
+                last = _pressed.Values.FirstOrDefault(p => p.Seq == seq);
+                if (press is null && last is null) return seq == 0 ? "Нема натисків, які чекають" : "Нема такого натиску: " + seq;
+            }
+            if (r.Done is { } d)
+            {
+                if (last is not null) _pressed[last.Id] = last with { Ok = d.Ok ?? true, Text = doneText, DoneAt = now };
+                if (press is not null) old = BumpLocked(_state with { Presses = queue.Where(p => p.Seq != seq).ToList() });
+                tell = save = true;
+            }
+            if (r.Measure is not null)
+            {
                 var s = _state;
                 // Відповідь на поточний запит — «що показував» беремо з мити запиту і дивимось, чи щось міняли, поки міряло.
                 // Запізніла (запит уже замінили чи скасували) чи «сама» — те, що зараз.
@@ -275,9 +418,8 @@ public sealed class Screen
                 if (_measures.Count > MaxMeasures) _measures.RemoveRange(MaxMeasures, _measures.Count - MaxMeasures);
                 if (pending is not null && pending.Id == id)
                 {
-                    _state = s with { Rev = s.Rev + 1, Measure = null };
-                    old = _changed;
-                    _changed = NewSignal();
+                    var o2 = BumpLocked(s with { Measure = null });
+                    old ??= o2;   // уже будили (done) — новий сигнал ще ніхто не взяв, досить старого
                 }
                 tell = save = true;
             }
@@ -316,7 +458,7 @@ public sealed class Screen
     void Save()
     {
         Saved s;
-        lock (_gate) s = new Saved(_state, _key, _measureSeq, [.. _measures]);
+        lock (_gate) s = new Saved(_state, _key, _measureSeq, [.. _measures], _buttonSeq, _pressSeq, [.. _pressed.Values]);
         try { _store.SaveState(StoreKey, JsonSerializer.Serialize(s)); }
         catch (Exception ex) { _log.LogWarning(ex, "стан екрана не записався"); }
     }
@@ -392,6 +534,8 @@ public sealed class Screen
     {
         rev = s.Rev, brightness = s.Brightness, r = s.R, g = s.G, b = s.B, calibration = s.Calibration, updatedAt = s.UpdatedAt,
         measure = s.Measure is { } m ? new { id = m.Id, at = m.At } : null,
+        buttons = (s.Buttons ?? [FirstButton]).Select(b => new { id = b.Id, name = b.Name }).ToArray(),
+        presses = (s.Presses ?? []).Select(p => new { seq = p.Seq, id = p.Id, name = p.Name, at = p.At, from = p.From }).ToArray(),
     };
 
     static object MeasureView(ScreenMeasure m) => new
@@ -410,7 +554,12 @@ public sealed class Screen
         ScreenMeasure[] measures;
         (double Value, DateTimeOffset At)? temp;
         bool online;
-        lock (_gate) { s = _state; streams = _streams; seen = _seenAt; key = _key; measures = [.. _measures]; temp = _temp; online = OnlineLocked(_clock.UtcNow); }
+        Dictionary<string, ScreenPressed> pressed;
+        lock (_gate)
+        {
+            s = _state; streams = _streams; seen = _seenAt; key = _key; measures = [.. _measures]; temp = _temp; online = OnlineLocked(_clock.UtcNow);
+            pressed = new(_pressed);
+        }
         return new
         {
             state = new
@@ -422,6 +571,14 @@ public sealed class Screen
             device = new { online, streams, seenAt = seen },
             temperature = temp is { } tt ? new { value = tt.Value, at = tt.At } : null,
             measures = measures.Select(MeasureView).ToArray(),
+            buttons = (s.Buttons ?? [FirstButton]).Select(b => new
+            {
+                id = b.Id, name = b.Name,
+                last = pressed.TryGetValue(b.Id, out var p)
+                    ? new { seq = p.Seq, at = p.At, by = p.By, from = p.From, ok = p.Ok, text = p.Text, doneAt = p.DoneAt }
+                    : null,
+            }).ToArray(),
+            pressStaleSec = (int)PressStale.TotalSeconds,
             key = withKey ? key : null,
         };
     }
@@ -431,6 +588,9 @@ public sealed class Screen
     // =============================================================================================
 
     public sealed record PatchBody(int? Brightness, int? R, int? G, int? B, string? Preset, bool? Calibration);
+    public sealed record ButtonBody(string? Id, string? Name);
+    public sealed record ButtonsBody(List<ButtonBody>? Buttons);
+    public sealed record PressBody(string? Id, string? From);
 
     static string? DeviceKeyOf(HttpContext c)
     {
@@ -470,7 +630,21 @@ public sealed class Screen
             return Results.Ok(s.AdminView(withKey: false));
         });
 
-        // Програма пише: { temperature } і/або { measure: { id, x, y, k } }.
+        // Свої кнопки: весь список (назви, порядок; без id — нова) і натиск — у чергу програмі.
+        app.MapPost("/api/screen/buttons", (HttpContext c, ButtonsBody body, Screen s) =>
+        {
+            if (!Auth.IsAdmin(c)) return Results.Json(new { message = "Це бачить лише адмін" }, statusCode: 403);
+            var err = s.SetButtons([.. (body.Buttons ?? []).Select(b => (b.Id, b.Name))], Auth.Nick(c));
+            return err is null ? Results.Ok(s.AdminView(withKey: false)) : Results.BadRequest(new { message = err });
+        });
+        app.MapPost("/api/screen/press", (HttpContext c, PressBody body, Screen s) =>
+        {
+            if (!Auth.IsAdmin(c)) return Results.Json(new { message = "Це бачить лише адмін" }, statusCode: 403);
+            var err = s.Press(body.Id, body.From, Auth.Nick(c));
+            return err is null ? Results.Ok(s.AdminView(withKey: false)) : Results.BadRequest(new { message = err });
+        });
+
+        // Програма пише: { temperature }, { measure: { id, x, y, k, lum } }, { done: { seq, ok, text } } — по одному чи разом.
         app.MapPost("/api/screen/device", (HttpContext c, Screen s, ScreenReport body) =>
         {
             if (!s.KeyOk(DeviceKeyOf(c))) return Results.Json(new { message = "Не той ключ екрана" }, statusCode: 401);

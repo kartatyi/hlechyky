@@ -12,6 +12,12 @@
   стільки ж місця, скільки 25…100. Програма екрана пише температуру (°C) і відповідає на «🔬 Виміряти колір»
   координатами x, y і температурою кольору в K — це тут і показуємо.
 
+  ⚡ Свої кнопки: що робить натиск, вирішує програма на компі — сайт лише кладе натиск у чергу (`presses` у стані
+  програми) і показує, що вона відповіла («виконано» чи помилку). Назви й порядок — «✎ Змінити». Тиснути можна тут,
+  Bluetooth-брелоком (той самий iTag, що в Падельні: web/padel/tags.js з хостом HTagHost; раз і «два швидкі» — різні
+  кнопки) і клавішею (USB-кнопка чи педаль друкує клавішу; ловимо, поки відкрита вкладка Екрана). Брелок і клавіші —
+  налаштування цього пристрою (localStorage `screen.*`).
+
   app.js кличе init() на старті, attach(conn) після з'єднання, renderTab(box) — коли відкрили вкладку.
 */
 (() => {
@@ -46,6 +52,11 @@
   let fresh = 0;         // id виміру, який щойно прийшов — блимнути ним
   let tick = 0;          // щосекунди оновлює «Екран міряє… 0:42», поки висить запит
   const held = new Set();   // повзунки, які зараз тягнуть: подія з іншого пристрою їх не смикає
+  let btnSig = '';          // які кнопки зараз намальовані (id і назви) — перемальовуємо лише на зміну
+  let editing = null;       // список кнопок у правці: [{ id, name }] або null
+  let tagsLoad = null;      // проміс завантаження web/padel/tags.js
+  let capturing = null;     // id кнопки, якій зараз призначаємо клавішу
+  const tagSeqs = new Set();   // номери натисків з брелока: програма відповіла помилкою — брелок пискне довго
 
   const esc = (s) => (o ? o.esc(s) : String(s));
   const open = () => !!box && box.isConnected && !!o && o.isOpen();
@@ -90,6 +101,8 @@
       measures: v.measures || (prev && prev.measures) || [],
       presets: v.presets || (prev && prev.presets) || [],
       key: v.key || (prev && prev.key) || null,
+      buttons: v.buttons || (prev && prev.buttons) || [],
+      pressStaleSec: v.pressStaleSec || (prev && prev.pressStaleSec) || 300,
     });
     const busy = !mine && (pend || inflight);
     if (!prev || !prev.state || (!busy && v.state.rev >= prev.state.rev)) view.state = v.state;
@@ -149,6 +162,9 @@
       try { view = await o.api('GET', '/api/screen'); } catch (e) { el.innerHTML = `<div class="empty">Ой-йой: ${esc(e.message)}</div>`; return; }
       if (box !== el) return;
     }
+    btnSig = '';
+    editing = null;
+    capturing = null;
     el.innerHTML = skeleton();
     wire();
     paint();
@@ -210,6 +226,17 @@
         <button type="button" class="scr-switch" role="switch" data-el="cal" aria-checked="false">
           <span class="scr-knob"></span><span data-el="calText">Вимкнено</span>
         </button>
+      </section>
+
+      <section class="scr-sec">
+        <h3>⚡ Кнопки <button type="button" class="ghost sm scr-bedit" data-a="bedit">✎ Змінити</button></h3>
+        <div class="scr-btns" data-el="btns"></div>
+        <div class="scr-bform" data-el="bform" hidden></div>
+        <details class="scr-remote" data-el="remote">
+          <summary>🔘 Брелок і ⌨ клавіші — тиснути, не підходячи до сайту</summary>
+          <div class="scr-rem" data-el="tagBox"></div>
+          <div class="scr-rem" data-el="keyBox"></div>
+        </details>
       </section>
 
       <section class="scr-sec">
@@ -291,6 +318,7 @@
     q('[data-el="who"]').textContent = s.updatedAt ? `зміна №${s.rev} · ${s.by || ''} · ${when(s.updatedAt)}` : 'ще нічого не міняли';
 
     paintTemp();
+    paintButtons();
     paintMeasure(s);
 
     const u = urls(view.key);
@@ -369,6 +397,274 @@
   // Яскравість з колориметра: мале — з десятими, велике — цілим
   function lumText(v) { return v < 100 ? num(v, v < 10 ? 2 : 1) : String(Math.round(v)); }
 
+  // =============================================================================================
+  // ⚡ Свої кнопки
+  // =============================================================================================
+
+  const buttons = () => (view && view.buttons) || [];
+  const btnName = (id) => { const b = buttons().find((x) => x.id === id); return b ? b.name : null; };
+  const FROM = { site: '', tag: ' · брелоком', key: ' · клавішею' };
+
+  /// Натиснули свою кнопку (from: site | tag | key). Брелок пищить: коротко — сайт прийняв, довго — ні.
+  async function press(id, from, el) {
+    if (!o || o.me.role !== 'admin') return;
+    if (!btnName(id)) { tagBeep('err'); o.toast('Нема такої кнопки — мабуть, її прибрали. Признач іншу', 'err'); return; }
+    if (el) { el.classList.remove('hit'); void el.offsetWidth; el.classList.add('hit'); }
+    try {
+      const r = await o.api('POST', '/api/screen/press', { id, from });
+      take(r);
+      if (from === 'tag') {
+        tagBeep('ok');
+        const b = (r.buttons || []).find((x) => x.id === id);
+        if (b && b.last) tagSeqs.add(b.last.seq);
+      } else if (from === 'key' && !open()) o.toast('⚡ ' + btnName(id));
+    } catch (e) {
+      if (from === 'tag') tagBeep('err');
+      o.toast('Кнопка не натиснулась: ' + e.message, 'err');
+    }
+  }
+
+  /// Програма відповіла на натиск із брелока помилкою — брелок пищить довго (тихо прийняте не лишається непоміченим)
+  function checkTagResults() {
+    if (!tagSeqs.size) return;
+    for (const b of buttons()) {
+      const l = b.last;
+      if (!l || !tagSeqs.has(l.seq) || l.ok == null) continue;
+      tagSeqs.delete(l.seq);
+      if (l.ok === false) tagBeep('err');
+    }
+  }
+
+  function resultText(b) {
+    const l = b.last;
+    if (!l) return '<span class="muted">ще не тиснули</span>';
+    const by = FROM[l.from] || '';
+    if (l.ok === true) return `<span class="scr-bok">✓ ${esc(l.text || 'виконано')}</span> <span class="muted">· ${when(l.doneAt || l.at, true)}${by}</span>`;
+    if (l.ok === false) return `<span class="scr-bbad">✕ ${esc(l.text || 'не вийшло')}</span> <span class="muted">· ${when(l.doneAt || l.at, true)}${by}</span>`;
+    const stale = Date.now() - new Date(l.at).getTime() > ((view && view.pressStaleSec) || 300) * 1000;
+    if (stale) return `<span class="scr-bbad">⌛ програма не забрала</span> <span class="muted">· ${when(l.at, true)}${by}</span>`;
+    const online = view.device && view.device.online;
+    return `<span class="scr-bwait">${online ? '⏳ чекаю, що скаже програма' : '⏳ Екрана не чути — виконає, щойно підключиться'}</span>`
+      + ` <span class="muted">· ${when(l.at, true)}${by}</span>`;
+  }
+
+  function paintButtons() {
+    const list = buttons();
+    const wrap = q('[data-el="btns"]');
+    if (!wrap) return;
+    const sig = JSON.stringify(list.map((b) => [b.id, b.name]));
+    if (sig !== btnSig) {
+      btnSig = sig;
+      wrap.innerHTML = list.length
+        ? list.map((b) => `<div class="scr-bt"><button type="button" class="scr-bbig" data-press="${esc(b.id)}">${esc(b.name)}</button>`
+          + `<div class="scr-bres small" data-res="${esc(b.id)}"></div></div>`).join('')
+        : '<span class="muted small">Кнопок нема — «✎ Змінити» → «＋ Кнопка».</span>';
+      if (q('[data-el="remote"]').open) paintRemote();
+    }
+    for (const b of list) {
+      const el = wrap.querySelector(`[data-res="${CSS.escape(b.id)}"]`);
+      if (el) el.innerHTML = resultText(b);
+    }
+    checkTagResults();
+  }
+
+  /// «✎ Змінити»: назви, порядок, нові й прибрані — зберігаємо весь список одразу
+  function paintForm() {
+    const f = q('[data-el="bform"]');
+    q('[data-a="bedit"]').textContent = editing ? '✕ Не міняти' : '✎ Змінити';
+    f.hidden = !editing;
+    if (!editing) { f.innerHTML = ''; return; }
+    f.innerHTML = editing.map((b, i) => `<div class="scr-brow">
+        <input type="text" maxlength="40" data-i="${i}" value="${esc(b.name)}" placeholder="📸 Знімок" aria-label="Назва кнопки">
+        <code class="scr-bid" title="Так кнопку знає програма">${b.id ? esc(b.id) : 'нова'}</code>
+        <button type="button" class="ghost sm" data-up="${i}" ${i ? '' : 'disabled'} aria-label="Вище">↑</button>
+        <button type="button" class="ghost sm" data-del="${i}" aria-label="Прибрати">✕</button>
+      </div>`).join('')
+      + `<div class="scr-brow">
+        <button type="button" class="ghost" data-a="badd" ${editing.length >= 12 ? 'disabled' : ''}>＋ Кнопка</button>
+        <button type="button" class="scr-measure" data-a="bsave">💾 Зберегти</button>
+      </div>
+      <div class="muted small">Програма розрізняє кнопки за id (b1, b2…), не за назвою: перейменовуй сміливо. Прибрана кнопка
+        свого id більше не віддасть — нова отримає наступний.</div>`;
+  }
+
+  function onFormClick(e) {
+    const t = e.target.closest('button');
+    if (!t || !editing) return;
+    if (t.dataset.up) { const i = +t.dataset.up; [editing[i - 1], editing[i]] = [editing[i], editing[i - 1]]; paintForm(); return; }
+    if (t.dataset.del) { editing.splice(+t.dataset.del, 1); paintForm(); return; }
+    if (t.dataset.a === 'badd') {
+      editing.push({ id: '', name: '' });
+      paintForm();
+      const ins = q('[data-el="bform"]').querySelectorAll('input');
+      if (ins.length) ins[ins.length - 1].focus();
+      return;
+    }
+    if (t.dataset.a === 'bsave') {
+      const body = { buttons: editing.map((b) => ({ id: b.id || null, name: b.name.trim() })) };
+      if (body.buttons.some((b) => !b.name)) { o.toast('Дай кожній кнопці назву', 'err'); return; }
+      o.busy(t, '…', async () => {
+        try { take(await o.api('POST', '/api/screen/buttons', body)); editing = null; paintForm(); o.toast('Кнопки збережено'); }
+        catch (err) { o.toast(err.message, 'err'); }
+      });
+    }
+  }
+
+  // ---- налаштування цього пристрою: брелок і клавіші (localStorage, як P.pref у Падельні) ----
+  function pref(key, val) {
+    const k = 'screen.' + key;
+    try {
+      if (val === undefined) { const v = localStorage.getItem(k); return v == null ? null : JSON.parse(v); }
+      localStorage.setItem(k, JSON.stringify(val));
+    } catch { /* приватне вікно — просто не пам'ятаємо */ }
+    return val;
+  }
+
+  // ---- 🔘 Bluetooth-брелок: той самий модуль, що в Падельні, з одним брелоком (місце 0) ----
+  const tags = () => window.HTagHost && window.HTagHost.tags;
+  function loadTags() {
+    if (tagsLoad) return tagsLoad;
+    window.HTagHost = window.HTagHost || { pref };
+    tagsLoad = new Promise((res) => {
+      const sc = document.createElement('script');
+      sc.src = '/padel/tags.js';
+      sc.onload = () => {
+        const T = tags();
+        if (T) {
+          T.onPress = (t, two) => onTagPress(two);
+          T.onChange = () => { if (open() && q('[data-el="remote"]').open) paintRemote(); };
+        }
+        res(T);
+      };
+      sc.onerror = () => res(null);
+      document.head.appendChild(sc);
+    });
+    return tagsLoad;
+  }
+  const tagMap = () => Object.assign({ one: (buttons()[0] || {}).id || null, two: null }, pref('tagMap') || {});
+  function tagBeep(kind) { const T = tags(); if (T) T.beep(0, kind); }
+
+  async function onTagPress(two) {
+    if (!view || !view.buttons) await reload();   // Екран ще не відкривали — спершу дізнатись кнопки
+    const id = tagMap()[two ? 'two' : 'one'];
+    if (!id) { tagBeep('err'); o.toast(two ? 'На «два швидкі» брелока кнопки не призначено' : 'Брелоку не призначено кнопку', 'err'); return; }
+    press(id, 'tag');
+  }
+
+  function paintRemote() {
+    if (!open()) return;
+    paintTagBox();
+    paintKeyBox();
+  }
+
+  function paintTagBox() {
+    const el = q('[data-el="tagBox"]');
+    const T = tags();
+    if (!T) { el.innerHTML = '<h4>🔘 Брелок</h4><span class="muted small">Завантажую…</span>'; return; }
+    if (!T.ok) {
+      el.innerHTML = '<h4>🔘 Брелок</h4><span class="muted small">' + (T.ios
+        ? 'На айфоні сторінка не вміє Bluetooth — брелок під’єднується з Chrome на Android чи з Chrome/Edge на компі.'
+        : 'Цей браузер не вміє Bluetooth зі сторінки — потрібен Chrome чи Edge (Android або комп).') + '</span>';
+      return;
+    }
+    const s = T.slot(0);
+    const st = !s ? '<span class="muted">не під’єднано</span>'
+      : s.state === 'on' ? `🟢 <b>${esc(s.name)}</b>${s.bat != null ? ' · 🔋 ' + s.bat + '%' : ''}`
+        : s.state === 'link' ? `🔄 під’єдную <b>${esc(s.name)}</b>…`
+          : s.state === 'lost' ? `🟠 <b>${esc(s.name)}</b> відпав — пробую ще`
+            : `⚪ <b>${esc(s.name)}</b> — тиць «Під’єднати»`;
+    const m = tagMap();
+    const opts = (sel, none) => (none ? `<option value="">— нічого</option>` : '')
+      + buttons().map((b) => `<option value="${esc(b.id)}" ${b.id === sel ? 'selected' : ''}>${esc(b.name)}</option>`).join('');
+    el.innerHTML = `<h4>🔘 Брелок</h4>
+      <div class="scr-brow">${st}
+        <button type="button" class="ghost sm" data-t="pair">${s && s.state === 'on' ? 'Інший' : 'Під’єднати'}</button>
+        ${s ? '<button type="button" class="ghost sm" data-t="beep">🔔 Пікнути</button><button type="button" class="ghost sm" data-t="drop">Від’єднати</button>' : ''}
+      </div>
+      <label class="small"><input type="checkbox" data-t="all"> Свого брелока нема в списку? Показувати всі пристрої поруч</label>
+      <div class="scr-brow"><label>Раз — <select data-t="one">${opts(m.one, true)}</select></label>
+        <label>Два швидкі — <select data-t="two">${opts(m.two, true)}</select></label></div>
+      <div class="muted small">Брелок тримає ця сторінка: закрив вкладку чи згас телефон — брелок не чути. Пік коротко — сайт прийняв,
+        довго — не вийшло (або програма відповіла помилкою). Кнопку брелока не тримай: за ~3 с він вимкнеться.</div>`;
+  }
+
+  async function onTagClick(e) {
+    const b = e.target.closest('[data-t]');
+    if (!b || b.tagName !== 'BUTTON') return;
+    const T = await loadTags();
+    if (!T) return;
+    if (b.dataset.t === 'pair') {
+      const all = !!q('[data-t="all"]') && q('[data-t="all"]').checked;
+      try { await T.pair(0, all); } catch (err) { o.toast(err.message, 'err'); }
+      paintRemote();
+    } else if (b.dataset.t === 'drop') { T.drop(0); paintRemote(); }
+    else if (b.dataset.t === 'beep') T.beep(0, 'hi', true);
+  }
+
+  function onTagChange(e) {
+    const k = e.target.dataset.t;
+    if (k !== 'one' && k !== 'two') return;
+    pref('tagMap', Object.assign(tagMap(), { [k]: e.target.value || null }));
+  }
+
+  // ---- ⌨ Клавіші: USB-кнопка чи педаль друкує клавішу — ловимо, поки відкрита вкладка Екрана ----
+  const keyMap = () => pref('keys') || {};   // { code: id }
+  const keyName = (code) => code.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num ');
+
+  function paintKeyBox() {
+    const el = q('[data-el="keyBox"]');
+    const km = keyMap();
+    const rows = buttons().map((b) => {
+      const codes = Object.keys(km).filter((c) => km[c] === b.id);
+      const k = capturing === b.id ? '<span class="scr-bwait">натисни клавішу… (Esc — скасувати)</span>'
+        : codes.length ? codes.map((c) => `<kbd>${esc(keyName(c))}</kbd>`).join(' ') : '<span class="muted">без клавіші</span>';
+      return `<div class="scr-brow"><span class="scr-kname">${esc(b.name)}</span> ${k}
+        <button type="button" class="ghost sm" data-k="set" data-id="${esc(b.id)}">Призначити</button>
+        ${codes.length ? `<button type="button" class="ghost sm" data-k="clear" data-id="${esc(b.id)}" aria-label="Без клавіші">✕</button>` : ''}</div>`;
+    }).join('');
+    el.innerHTML = `<h4>⌨ Клавіші</h4>${rows || '<span class="muted small">Спершу заведи кнопку.</span>'}
+      <div class="muted small">Тиць «Призначити» й натисни кнопку на пристрої — сайт запам’ятає її клавішу (на цьому компі).
+        Працює, поки відкрита вкладка Екрана і курсор не в полі вводу.</div>`;
+  }
+
+  function onKeyClick(e) {
+    const b = e.target.closest('[data-k]');
+    if (!b) return;
+    if (b.dataset.k === 'set') capturing = capturing === b.dataset.id ? null : b.dataset.id;
+    else {
+      const km = keyMap();
+      for (const c of Object.keys(km)) if (km[c] === b.dataset.id) delete km[c];
+      pref('keys', km);
+    }
+    paintKeyBox();
+  }
+
+  function onKey(e) {
+    if (capturing) {
+      if (!open()) { capturing = null; return; }
+      if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key !== 'Escape' && e.code) {
+        const km = keyMap();
+        for (const c of Object.keys(km)) if (km[c] === capturing) delete km[c];
+        km[e.code] = capturing;
+        pref('keys', km);
+      }
+      capturing = null;
+      paintKeyBox();
+      return;
+    }
+    if (!open() || e.repeat || e.ctrlKey || e.metaKey || e.altKey || !e.code) return;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    const id = keyMap()[e.code];
+    if (!id) return;
+    e.preventDefault();
+    const el = q(`[data-press="${CSS.escape(id)}"]`);
+    press(id, 'key', el);
+  }
+
   function wire() {
     for (const [f, spec] of Object.entries(FIELDS)) {
       const r = q(`[data-f="${f}"]`);
@@ -412,6 +708,24 @@
     mc.addEventListener('click', () => o.busy(mc, '…', async () => {
       try { take(await o.api('POST', '/api/screen/measure/cancel')); } catch (e) { o.toast(e.message, 'err'); }
     }).then(() => paint()));
+    q('[data-el="btns"]').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-press]');
+      if (b) press(b.dataset.press, 'site', b);
+    });
+    q('[data-a="bedit"]').addEventListener('click', () => {
+      editing = editing ? null : buttons().map((b) => ({ id: b.id, name: b.name }));
+      paintForm();
+    });
+    q('[data-el="bform"]').addEventListener('click', onFormClick);
+    q('[data-el="bform"]').addEventListener('input', (e) => {
+      const i = e.target.dataset.i;
+      if (i != null && editing && editing[+i]) editing[+i].name = e.target.value;
+    });
+    const rem = q('[data-el="remote"]');
+    rem.addEventListener('toggle', () => { if (rem.open) { loadTags().then(paintRemote); paintRemote(); } });
+    q('[data-el="tagBox"]').addEventListener('click', onTagClick);
+    q('[data-el="tagBox"]').addEventListener('change', onTagChange);
+    q('[data-el="keyBox"]').addEventListener('click', onKeyClick);
     q('[data-a="eye"]').addEventListener('click', () => { showKey = !showKey; paint(); });
     box.querySelectorAll('[data-a="copy"]').forEach((b) => b.addEventListener('click', async () => {
       const text = urls(view && view.key)[b.dataset.what];
@@ -427,7 +741,12 @@
   }
 
   window.HScreen = {
-    init(opts) { o = opts; },
+    init(opts) {
+      o = opts;
+      document.addEventListener('keydown', onKey, true);
+      // брелок уже під'єднували на цьому пристрої — підхоплюємо одразу, а не аж коли відкриють Екран
+      if (pref('tags') && pref('tags').some(Boolean)) loadTags();
+    },
     attach(conn) { conn.on('screen', take); },
     renderTab,
   };

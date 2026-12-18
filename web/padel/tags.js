@@ -6,7 +6,9 @@
 // Як говорить iTag: кнопка — сповіщення на FFE0/FFE1; пік — Immediate Alert 1802/2A06 (0 — тиша, 1/2 — пищить, доки
 // не скажеш 0); Link Loss 1803/2A06 = 0 — щоб не верещав, коли телефон відійшов; батарея — 180F/2A19.
 (function () {
-  const P = window.Padel;
+  // Хост: Падельня (window.Padel) або інша сторінка, що дала свій { pref } — напр. 🖥 Екран (web/screen.js, HTagHost).
+  // Від хоста треба лише pref(key[, val]); модуль кладе себе в P.tags.
+  const P = window.HTagHost || window.Padel;
   const BT = navigator.bluetooth;
   const SVC_BTN = 0xffe0, CH_BTN = 0xffe1;
   const OPT = [0xffe0, 0xfff0, 0x1802, 0x1803, 0x180f];

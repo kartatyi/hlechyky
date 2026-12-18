@@ -81,6 +81,35 @@
 .scr-mlist li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 5px 0; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 .scr-mlist li .muted { flex: 1 1 200px; min-width: 0; }
 
+/* ⚡ Свої кнопки: великі, щоб попадати й пальцем; під кожною — що відповіла програма */
+.scr-bedit { margin-left: 8px; vertical-align: 1px; }
+.scr-btns { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.scr-bt { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.scr-bbig {
+  justify-content: center; white-space: normal; min-height: 58px; padding: 10px 12px; font: 700 var(--t-l) var(--display);
+  background: var(--accent); border-color: var(--accent); color: var(--accent-ink); overflow-wrap: anywhere;
+}
+.scr-bbig:hover { background: var(--accent2); }
+.scr-bbig.hit { animation: scrhit .5s ease-out; }
+@keyframes scrhit { from { transform: scale(.94); box-shadow: 0 0 0 4px var(--accent2); } to { transform: none; box-shadow: 0 0 0 0 transparent; } }
+.scr-bres { min-height: 1.3em; overflow-wrap: anywhere; }
+.scr-bok { color: var(--ok); font-weight: 600; }
+.scr-bbad { color: #e5534b; font-weight: 600; }
+.scr-bwait { color: var(--accent); font-weight: 600; }
+.scr-bform { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 12px; }
+.scr-brow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.scr-brow input[type=text] { flex: 1 1 160px; min-width: 0; }
+.scr-bid { font-size: var(--t-xs); color: var(--muted); min-width: 32px; }
+.scr-remote { margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; background: var(--panel2); }
+.scr-remote summary { cursor: pointer; font-weight: 600; }
+.scr-rem { display: flex; flex-direction: column; gap: 8px; padding: 10px 0 4px; }
+.scr-rem + .scr-rem { border-top: 1px solid var(--line); }
+.scr-rem h4 { margin: 0; font-size: var(--t-m); }
+.scr-rem select { max-width: 100%; }
+.scr-kname { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.scr-rem kbd { font: 600 var(--t-s) monospace; padding: 1px 7px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; }
+@media (prefers-reduced-motion: reduce) { .scr-bbig.hit { animation: none; } }
+
 .scr-conn { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; background: var(--panel2); }
 .scr-conn summary { cursor: pointer; font-weight: 600; }
 .scr-conn p { margin: 10px 0; }
