@@ -259,6 +259,8 @@
 .gk-pre button { flex: 1; white-space: nowrap; padding-left: 6px; padding-right: 6px; }
 @media (max-width: 400px) { .gk-pre button { font-size: 13px; padding-left: 3px; padding-right: 3px; } }
 .gk-note { margin: 4px 0 6px; }
+.gk-wake { padding: 10px 2px 2px; border-bottom: 1px solid var(--line); }
+.gk-wake .gk-pre { margin-top: 8px; }
 .gk-test { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0 6px; }
 
 /* наступний раунд відкривається сам — картка над кнопками */
