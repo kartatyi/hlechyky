@@ -1,0 +1,3 @@
+# Симулятор: сервер робочого місця на цьому ПК.
+project.manifest = manifest.xml
+base.sourcePath = source;source-sim

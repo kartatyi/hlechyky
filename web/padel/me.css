@@ -48,6 +48,9 @@
 .me-cardin { font-size: 18px; letter-spacing: .06em; }
 .me-g { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 0; }
 .me-foot { margin-top: 18px; text-align: center; }
+.me-w { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 0; }
+.me-wform { display: flex; gap: 8px; }
+.me-wform .inp { flex: 1; min-width: 0; letter-spacing: .15em; }
 @media (max-width: 640px) {
   .pf-r b { font-size: 26px; }
   .pf-badges { grid-template-columns: repeat(2, 1fr); }

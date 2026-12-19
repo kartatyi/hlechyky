@@ -13,6 +13,9 @@ public sealed record PadelWho(string? Pid, string Name, bool Admin)
 
 public sealed record PadelTourRef(string Id, int Round, int Court);
 
+/// <summary>Пульс гравця за матч — з годинника (PadelWatch.cs).</summary>
+public sealed record PadelHr(int Avg, int Max, int? Kcal, int Sec);
+
 /// <summary>
 /// Що зробила остання дія: події, напис, що сказав Глек, хто. Parts — частини оголошення (кліпи шукаємо при показі);
 /// Say — одна фраза, як писали раніше (старі записи в базі).
@@ -47,6 +50,8 @@ public sealed class PadelMatchRec
     public bool Clock0 { get; set; }
     public bool Chatted { get; set; }
     public string? EndedBy { get; set; }
+    /// <summary>Пульс із годинника: pid → середній, найвищий, калорії, секунд виміру (старі матчі — null).</summary>
+    public Dictionary<string, PadelHr>? Hr { get; set; }
 
     [JsonIgnore] public PadelReplay R { get; set; } = null!;
     /// <summary>Хто зараз чекає кліпів останньої фрази: новий чекач гасить старого.</summary>
@@ -596,6 +601,11 @@ public sealed class PadelMatches
             {
                 serve = st.Serve.Select(x => new { won = x.Won, of = x.Of }), recv = st.Recv.Select(x => new { won = x.Won, of = x.Of }),
                 streak = st.Streak, breaks = st.Breaks, golden = st.Golden, momentum = st.Momentum,
+                hr = (m.Hr ?? []).OrderByDescending(kv => kv.Value.Avg).Select(kv => new
+                {
+                    pid = kv.Key, name = _players.Name(kv.Key), team = TeamOfPid(m, kv.Key),
+                    avg = kv.Value.Avg, max = kv.Value.Max, kcal = kv.Value.Kcal, sec = kv.Value.Sec,
+                }),
             };
         }
     }
@@ -665,10 +675,98 @@ public sealed class PadelMatches
             gathering = m.Gathering,
             by = m.By,
             ctl = Ctl(m),
+            hr = m.Hr?.Count ?? 0,
             last = m.Last is { } l
                 ? new { seq = l.Seq, events = l.Events, text = l.Text, say = SayView(l), by = l.By }
                 : null,
         };
+    }
+
+    // ------------------------------------------------------------------ годинник
+
+    /// <summary>Скільки після кінця годинник ще показує результат, поки не з'явиться наступний матч.</summary>
+    public static readonly TimeSpan WatchAfter = TimeSpan.FromMinutes(10);
+
+    /// <summary>Команда гравця в матчі (з прив'язаними гостями): 0, 1 чи -1 — не грає.</summary>
+    int TeamOfPid(PadelMatchRec m, string pid)
+    {
+        for (var t = 0; t < 2; t++)
+            if (m.Teams[t].Any(p => p == pid || _players.Canon(p) == pid)) return t;
+        return -1;
+    }
+
+    /// <summary>
+    /// Матч для годинника: живий, де ти граєш (найсвіжіший), інакше живий, яким ти керуєш (організатор турніру),
+    /// інакше щойно скінчений твій — показати результат, поки турнір не відкриє наступний. Нема — null.
+    /// </summary>
+    public object? WatchView(string pid)
+    {
+        lock (_lock)
+        {
+            var now = _clock.UtcNow;
+            var live = _all.Values.Where(x => x.Status == "live").ToList();
+            var m = live.Where(x => TeamOfPid(x, pid) >= 0).OrderByDescending(x => x.LastAt).FirstOrDefault()
+                ?? live.Where(x => Ctl(x).Contains(pid)).OrderByDescending(x => x.LastAt).FirstOrDefault()
+                ?? _all.Values.Where(x => x.Status == "done" && TeamOfPid(x, pid) >= 0 && x.EndedAt is { } e && now - e < WatchAfter)
+                    .OrderByDescending(x => x.EndedAt).FirstOrDefault();
+            return m is null ? null : WatchView(m, pid);
+        }
+    }
+
+    /// <summary>Те саме по номеру матчу — відповідь годиннику на його дію.</summary>
+    public object? WatchView(string id, string pid)
+    {
+        lock (_lock) return ParseId(id) is { } n && _all.TryGetValue(n, out var m) ? WatchView(m, pid) : null;
+    }
+
+    /// <summary>Короткий вид для годинника: відповідь іде через телефон, тож лише те, що він малює.</summary>
+    object WatchView(PadelMatchRec m, string pid)
+    {
+        var s = m.R.State;
+        var r = m.Rules;
+        var live = m.Status == "live" && !s.Over;
+        var hint = live ? PadelScore.Hint(s, r) : null;
+        static string Short(string n) => n.Length <= 10 ? n : n[..9] + "…";
+        return new
+        {
+            id = m.Key,
+            seq = m.Seq,
+            status = m.Status,
+            me = TeamOfPid(m, pid),
+            pts = r.Points,
+            n = m.Teams.Select(t => t.Select(p => Short(_players.Name(p))).ToArray()).ToArray(),
+            p = new[] { PadelScore.Label(s, r, 0), PadelScore.Label(s, r, 1) },
+            g = s.Games,
+            s = s.Sets.Select(x => x.G).ToArray(),
+            srv = live ? PadelScore.TeamOf(s.ServerSlot) : -1,
+            sv = live ? Short(_players.Name(m.SlotPid(s.ServerSlot))) : null,
+            hint = hint?.Text,
+            ht = hint?.Team ?? -1,
+            over = s.Over || m.Status != "live",
+            win = s.Winner,
+            ev = m.Last?.Events ?? [],
+            txt = m.Last?.Text,
+            court = m.Tour?.Court,
+        };
+    }
+
+    /// <summary>Пульс із годинника: лише гравець цього матчу, кожен новий замір замінює попередній.</summary>
+    public PadelReply Heart(string id, string pid, int avg, int max, int? kcal, int sec)
+    {
+        object view;
+        lock (_lock)
+        {
+            if (ParseId(id) is not { } n || !_all.TryGetValue(n, out var m)) return PadelReply.No("Нема такого матчу", 404);
+            if (TeamOfPid(m, pid) < 0) return PadelReply.No("Пульс пишуть лише гравці матчу", 403);
+            if (avg is < 30 or > 230 || max < avg || max > 240) return PadelReply.No("Дивний пульс");
+            if (sec is < 0 or > 6 * 3600 || kcal is < 0 or > 5000) return PadelReply.No("Дивний замір");
+            m.Hr ??= [];
+            m.Hr[pid] = new(avg, max, kcal, sec);
+            Save(m);
+            view = View(m);
+        }
+        _wire.Match(view);
+        return new(new { ok = true });
     }
 
     /// <summary>Що сказав Глек: частини з кліпами (null — ще озвучується); text і clip — першої частини, як було раніше.</summary>

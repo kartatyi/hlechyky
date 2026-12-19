@@ -1,0 +1,3 @@
+# Годинник для живого сайту (hlechyky.pp.ua). Для симулятора — sim.jungle.
+project.manifest = manifest.xml
+base.sourcePath = source;source-prod

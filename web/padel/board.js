@@ -756,11 +756,11 @@
   async function after() {
     const box = $('#bdAfter'); if (!box) return;
     if (!cur || cur.status !== 'done') { box.innerHTML = ''; statsFor = ''; return; }
-    const key = cur.id + ':' + (cur.last ? cur.last.seq : 0);
+    const key = cur.id + ':' + (cur.last ? cur.last.seq : 0) + ':' + (cur.hr || 0);
     if (statsFor === key) return;
     statsFor = key;
     let st; try { st = await P.api('matches/' + encodeURIComponent(cur.id) + '/stats'); } catch { return; }
-    if (!cur || cur.id + ':' + (cur.last ? cur.last.seq : 0) !== key) return;
+    if (!cur || cur.id + ':' + (cur.last ? cur.last.seq : 0) + ':' + (cur.hr || 0) !== key) return;
     const m = cur, pct = (x) => x && x.of ? x.won + ' з ' + x.of + ' <span class="muted small">(' + Math.round(100 * x.won / x.of) + '%)</span>' : '–';
     const val = (x) => typeof x === 'object' ? (x && x.of ? x.won / x.of : -1) : x;
     const row = (label, arr, f) => {
@@ -772,7 +772,16 @@
       + '<table class="tbl"><thead><tr><th></th><th><span class="tdot a"></span> ' + esc(teamName(m, 0)) + '</th><th><span class="tdot b"></span> ' + esc(teamName(m, 1)) + '</th></tr></thead><tbody>'
       + row('Взяли на своїй подачі', st.serve, pct) + row('Взяли на прийомі', st.recv, pct) + row('Найдовша серія', st.streak, num)
       + (m.rules.mode === 'match' ? row('Брейки', st.breaks, num) + row('Вирішальні очки', st.golden, num) : '')
-      + '</tbody></table></div>';
+      + '</tbody></table>' + heart(st.hr) + '</div>';
+  }
+
+  /// ⌚ Пульс із годинників гравців: середній, найвищий і калорії — хто найбільше вкалував
+  function heart(list) {
+    if (!list || !list.length) return '';
+    return '<div class="bd-hr"><div class="muted small">❤️ Пульс за матч — з годинників</div>' + list.map((h) => '<div class="bd-hr-r">'
+      + '<span class="tdot ' + (h.team === 1 ? 'b' : 'a') + '"></span><span class="bd-hr-n">' + esc(h.name) + '</span>'
+      + '<span class="num">' + h.avg + ' <span class="muted small">сер.</span> · ' + h.max + ' <span class="muted small">макс.</span>'
+      + (h.kcal != null ? ' · ' + h.kcal + ' <span class="muted small">ккал</span>' : '') + '</span></div>').join('') + '</div>';
   }
 
   async function openMatch(id) {

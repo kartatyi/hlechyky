@@ -228,6 +228,19 @@
 
   // ---------------------------------------------------------------- вкладка
 
+  /// ⌚ Годинник Garmin: показує код — вводимо тут, і він веде рахунок від мого імені (сервер — PadelWatch.cs)
+  async function paintWatches() {
+    const el = host && host.querySelector('.me-watches'); if (!el) return;
+    let list; try { list = (await P.api('watch/list')).watches || []; } catch { return; }
+    el.innerHTML = list.map((w) => '<div class="me-w"><span>⌚ Годинник <span class="num muted">' + esc(w.id.slice(0, 4)) + '</span></span>'
+      + '<span class="muted small">на зв\'язку ' + day(w.lastAt) + '</span><span class="pd-grow"></span>'
+      + '<button type="button" class="btn xs ghost" data-wdel="' + esc(w.id) + '">Відв\'язати</button></div>').join('')
+      + '<form class="me-wform"><input class="inp num me-wcode" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="Код із годинника" aria-label="Код із годинника">'
+      + '<button class="btn pri" type="submit">Прив\'язати</button></form>'
+      + '<div class="muted small">Відкрий «Падельню» на годиннику Garmin — він покаже 6 цифр. Тоді годинник сам знаходить твій матч: '
+      + 'тиць ліворуч — очко вам, праворуч — їм, свайп униз — скасувати, а пульс за матч піде в статистику.</div>';
+  }
+
   function renderProfile() {
     const el = host && host.querySelector('.me-prof');
     if (el && P.me.pid) P.profile.render(el, P.me.pid, { own: true });
@@ -244,6 +257,7 @@
       }
       el.innerHTML = '<div class="me-prof"></div>'
         + '<h3 class="pf-h3">💳 Мої банки</h3><div class="card me-bcard"><div class="me-banks stack"></div></div>'
+        + '<h3 class="pf-h3">⌚ Годинник на корті</h3><div class="card"><div class="me-watches stack"></div></div>'
         + '<div class="me-gcard" hidden><h3 class="pf-h3">🙋 Це був я</h3><div class="card"><div class="muted small" style="margin-bottom:8px">Грав гостем, поки не мав акаунта? '
         + 'Прив\'яжи — і вся історія переїде до тебе.</div><div class="me-guests stack"></div></div></div>'
         + '<div class="muted small me-foot">Ти — <b>' + esc(P.me.nick) + '</b>. Вийти чи змінити акаунт — <a href="/">на головній</a>.</div>';
@@ -259,12 +273,25 @@
           return;
         }
         const lk = t.closest('[data-link]'); if (lk) linkGuest(lk.dataset.link);
+        const wd = t.closest('[data-wdel]');
+        if (wd && confirm('Відв\'язати цей годинник? Щоб вести рахунок знову, він попросить новий код.')) {
+          P.api('watch/unlink', { id: wd.dataset.wdel }).then(() => { P.toast('Відв\'язав'); paintWatches(); }).catch(() => {});
+        }
+      });
+      el.addEventListener('submit', async (e) => {
+        const f = e.target.closest('.me-wform'); if (!f) return;
+        e.preventDefault();
+        const code = f.code.value.replace(/\D/g, '');
+        if (code.length !== 6) { P.toast('Код — 6 цифр із годинника', 'bad'); f.code.focus(); return; }
+        try { await P.api('watch/claim', { code }); } catch { return; }
+        P.toast('⌚ Годинник твій — глянь на нього');
+        paintWatches();
       });
       P.on('rating', () => { if (!host.hidden) renderProfile(); });
     },
     show() {
       if (!P.me.account) return;
-      renderProfile(); loadBanks(); paintGuests(true);
+      renderProfile(); loadBanks(); paintGuests(true); paintWatches();
     },
   });
 })();

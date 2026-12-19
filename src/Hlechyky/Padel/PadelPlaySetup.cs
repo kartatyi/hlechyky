@@ -28,6 +28,7 @@ public static class PadelPlaySetup
         });
         services.AddSingleton<PadelMatches>();
         services.AddSingleton<PadelTours>();
+        services.AddSingleton<PadelWatches>();
         services.AddSingleton<IPadelHistory, PadelHistory>();
         services.AddSingleton<IPadelLobby, PadelLobby>();
     }
@@ -59,6 +60,7 @@ public static class PadelPlaySetup
         api.MapPost("/tournaments/{id}/finish", (string id, HttpContext c, PadelTours t) => t.Finish(id, PadelWho.Of(c)).Http());
         api.MapPost("/tournaments/{id}/delete", (string id, HttpContext c, PadelTours t) => t.Delete(id, PadelWho.Of(c)).Http());
 
+        PadelWatches.Map(api);
         api.MapGet("/lobby", (IPadelLobby l) => Results.Json(l.Summary()));
     }
 

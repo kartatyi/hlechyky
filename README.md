@@ -347,6 +347,7 @@ tools/caddy/              caddy.exe (https://caddyserver.com/api/download?os=win
 src/Hlechyky/             сервер (.NET 10, ASP.NET Core minimal API + SignalR + SQLite; DjBrain.cs — чат-бот)
 src/Hlechyky/Mcp/         MCP-сервер для аі-агентів: POST /mcp, агент сідає за стіл нарівні з людьми (docs/games/MCP.md)
 web/                      фронт без збірки: index.html, app.js, static/ (style.css, fonts/ (Onest, OFL), glek.svg, icon.svg)
+watch/padelnia/           ⌚ Падельня на годиннику Garmin (Connect IQ, Monkey C): рахунок з руки й пульс за матч (watch/README.md)
 liquidsoap/               radio.liq, .env (ключ callback'а, порти; шаблон .env.example)
 tools/liquidsoap/         liquidsoap.exe (офіційна Windows-збірка, setup.ps1 качає; у шляху не має бути «\цифра»)
 tools/fitcheck/           заміри екранів ігор перед деплоєм: fitcheck.py check / update, база в base/

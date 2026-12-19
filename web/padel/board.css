@@ -102,6 +102,9 @@
 .bd-stats { margin-top: 12px; }
 .bd-stats table.tbl td:first-child { text-align: left; color: var(--muted); }
 .bd-stats .w { color: var(--accent); font-weight: 800; }
+.bd-hr { margin-top: 10px; display: grid; gap: 4px; }
+.bd-hr-r { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.bd-hr-n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bd-end { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 
 /* тема «Глечики» */
