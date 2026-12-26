@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Hlechyky.Padel;
 
 /// <summary>
@@ -5,17 +7,24 @@ namespace Hlechyky.Padel;
 /// ends (зміна сторін), hint (матч-бол, сет-бол, брейк-пойнт, золоте, останній розіграш), match (старт і кінець матчу,
 /// п'єдестал), pairs (пари раунду й хто відпочиває), table (хто веде після раунду), clock (оренда), joke (жарт),
 /// ask (відповідь на «Скільки?» — звучить завжди). Lv — лише для жартів: 1 — і в «Коментатора», 2 — лише «На повну».
-/// Телефон, що говорить, сам пропускає вимкнене в його налаштуваннях.
+/// Must — жарт, що не чекає паузи між жартами («Сікс севен!», ставка на сметану, чого навчили). V — хто й як каже:
+/// null — Глек, як рахунок, j — Глек жартує, s — смакує мем, w — жіночий голос, r — чийсь запис (Rec — який).
+/// By — хто навчив цієї фрази. Телефон, що говорить, сам пропускає вимкнене в його налаштуваннях.
 /// </summary>
-public sealed record PadelSay(string K, string Text, int Lv = 0);
+public sealed record PadelSay(string K, string Text, int Lv = 0, string? V = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Must = false, string? By = null, string? Rec = null)
+{
+    /// <summary>Котра це фраза зі списку жартів — для пам'яті вечора (<see cref="PadelJoked"/>).</summary>
+    [JsonIgnore] public string? Id { get; init; }
+}
 
 /// <summary>Імена для фраз: команда (називний), команда після «проти» / «на користь» (родовий), гравець за слотом.</summary>
 public sealed record PadelNames(Func<int, string> Team, Func<int, string> Gen, Func<string, string> Slot);
 
 /// <summary>
-/// Що каже Глек на табло — частинами (<see cref="PadelSay"/>). Чисто: жарти обирає переданий <see cref="Random"/>,
-/// а матч сіє його з номера матчу й довжини журналу (<see cref="Seed"/>) — тож фразу наступного очка можна скласти
-/// й озвучити наперед, і вона збіжеться з тією, що прозвучить.
+/// Що каже Глек на табло — частинами (<see cref="PadelSay"/>); жарти — у <see cref="PadelJokes"/>. Чисто: жарти обирає
+/// переданий <see cref="Random"/>, а матч сіє його з номера матчу й довжини журналу (<see cref="Seed"/>) — тож фразу
+/// наступного очка можна скласти й озвучити наперед, і вона збіжеться з тією, що прозвучить.
 /// </summary>
 public static class PadelGlek
 {
@@ -23,7 +32,14 @@ public static class PadelGlek
 
     public const string VoiceTest = "Глек на корті. Рахую, підказую й трохи підколюю.";
 
-    public static int Seed(long matchId, int journal, int salt) => unchecked((int)(matchId * 7919 + journal * 104729 + salt * 1299709));
+    /// <summary>Перемішано: у сусідніх сідів перше число <see cref="Random"/> майже однакове, і ставка ходила б по колу.</summary>
+    public static int Seed(long matchId, int journal, int salt)
+    {
+        var x = unchecked((ulong)matchId * 0x9E3779B97F4A7C15 + (ulong)journal * 0xBF58476D1CE4E5B9 + (ulong)salt * 0x94D049BB133111EB);
+        x = unchecked((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9);
+        x = unchecked((x ^ (x >> 27)) * 0x94D049BB133111EB);
+        return (int)((x ^ (x >> 31)) & int.MaxValue);
+    }
 
     // ------------------------------------------------------------------ рахунок
 
@@ -61,17 +77,23 @@ public static class PadelGlek
     // ------------------------------------------------------------------ після дій
 
     /// <summary>
-    /// Після очка команді <paramref name="t"/>: головне (рахунок, гейм, сет, матч), підказка, жарт, зміна сторін, хто
-    /// подає — у такому порядку: подавач — наостанок, бо по ньому й починають наступний розіграш.
+    /// Після очка команді <paramref name="t"/>: головне (рахунок, гейм, сет, матч), мем на рахунок, підказка, реакція на
+    /// гру, зміна сторін, хто подає — у такому порядку: подавач — наостанок, бо по ньому й починають наступний розіграш.
     /// </summary>
-    public static List<PadelSay> Point(PadelRules r, PadelState before, PadelReplay after, int t, PadelNames n, Random rnd)
+    public static List<PadelSay> Point(PadelRules r, PadelState before, PadelReplay after, int t, PadelNames n, Random rnd, PadelEve? eve = null)
     {
+        eve ??= PadelEve.None;
         var m = after.State;
         var ev = after.LastEvents;
         bool Has(string k) => ev.Any(e => e.K == k);
         var list = new List<PadelSay>();
         var tail = new List<PadelSay>();
-        if (Has("match")) list.Add(new("match", End(m, r, n)));
+        var memes = PadelJokes.Score(r, before, after, t, eve);
+        if (Has("match"))
+        {
+            list.Add(new("match", End(m, r, n)));
+            list.AddRange(memes);
+        }
         else if (ev.FirstOrDefault(e => e.K == "set") is { } st)
         {
             var w = st.T;
@@ -79,16 +101,19 @@ public static class PadelGlek
             if (m.Won[0] + m.Won[1] >= 2)
                 text += " " + Tally(m.Won, w, n, "Ведуть по сетах {0} — {1}.", "По сетах {0} — {0}.", "По сетах {0} — {1} на користь {2}.");
             list.Add(new("game", text));
+            list.AddRange(memes);
             if (Has("stb")) list.Add(new("game", "Супертайбрейк до десяти!"));
         }
         else if (ev.FirstOrDefault(e => e.K == "game") is { } g)
         {
             list.Add(new("game", $"Гейм — {n.Team(g.T)}. " + Tally(m.Games, g.T, n, "Ведуть {0} — {1}.", "{0} — {0}.", "{0} — {1} на користь {2}.")));
+            list.AddRange(memes);
             if (Has("tb")) list.Add(new("game", "Тайбрейк до семи!"));
         }
         else
         {
             list.Add(new("pt", Pt(m, r, n)));
+            list.AddRange(memes);
             if (ev.FirstOrDefault(e => e.K == "deuce") is { Decisive: true })
                 list.Add(new("hint", r.Deuce == "star" ? "Вирішальне очко." : "Золоте очко."));
         }
@@ -99,7 +124,8 @@ public static class PadelGlek
             hint = h.Text;
             list.Add(new("hint", h.Text + "."));
         }
-        if (Joke(r, after, t, hint, n, rnd) is { } j) list.Add(j);
+        if (memes.Count == 0 && PadelJokes.Reaction(r, before, after, t, hint, n, eve, rnd) is { } j) list.Add(j);
+        if (m.Over) list.AddRange(PadelJokes.End(m, n, eve, rnd));
         if (Has("ends")) tail.Add(new("ends", "Зміна сторін."));
         if (!m.Over && m.ServerSlot != before.ServerSlot)
             tail.Add(new("srv", (Has("set") ? "Новий сет. " : "") + $"Подає {n.Slot(m.ServerSlot)}."));
@@ -107,17 +133,17 @@ public static class PadelGlek
         return list;
     }
 
-    /// <summary>Після «скасувати»: жарт (якщо випав) і рахунок, що тепер.</summary>
-    public static List<PadelSay> Undo(PadelRules r, PadelState m, PadelNames n, Random rnd)
-    {
-        var list = new List<PadelSay> { new("joke", Pick(UndoPool, rnd), rnd.Next(3) == 0 ? 1 : 2) };
-        list.Add(m.Over ? new("match", End(m, r, n)) : new("pt", Pt(m, r, n)));
-        return list;
-    }
+    /// <summary>Після «скасувати»: жарт і рахунок, що тепер.</summary>
+    public static List<PadelSay> Undo(PadelRules r, PadelState m, PadelNames n, Random rnd, PadelEve? eve = null) =>
+        [PadelJokes.Undo(eve ?? PadelEve.None, rnd), m.Over ? new("match", End(m, r, n)) : new("pt", Pt(m, r, n))];
 
-    /// <summary>Старт матчу: пари (у турнірі — з раундом і тими, хто відпочиває) і перший подавач.</summary>
-    public static List<PadelSay> Start(PadelState m, PadelNames n, string? round, IReadOnlyList<string> sit)
+    /// <summary>
+    /// Старт матчу: пари (у турнірі — з раундом і тими, хто відпочиває), ставка на сметану (чи чого навчили на початок)
+    /// і перший подавач.
+    /// </summary>
+    public static List<PadelSay> Start(PadelState m, PadelNames n, string? round, IReadOnlyList<string> sit, Random rnd, PadelEve? eve = null)
     {
+        eve ??= PadelEve.None;
         var list = new List<PadelSay>();
         if (round is null) list.Add(new("match", $"Нова гра! {n.Team(0)} проти {n.Gen(1)}."));
         else
@@ -125,6 +151,8 @@ public static class PadelGlek
             list.Add(new("pairs", $"{round}. {n.Team(0)} проти {n.Gen(1)}."));
             if (sit.Count > 0) list.Add(new("pairs", (sit.Count == 1 ? "Відпочиває " : "Відпочивають ") + Names(sit) + "."));
         }
+        if (eve.Learned("start") is { } own) list.Add(own);
+        else if (eve.Bet is { } w) list.Add(PadelJokes.Bet(w, n, eve, rnd));
         list.Add(new("srv", $"Першим подає {n.Slot(m.ServerSlot)}."));
         return list;
     }
@@ -163,9 +191,6 @@ public static class PadelGlek
 
     // ------------------------------------------------------------------ турнір: після матчу
 
-    /// <summary>Перерва між раундами (жарт, звучить і в «Коментатора»).</summary>
-    public static PadelSay Rest(Random rnd) => new("joke", Pick(RestPool, rnd), 1);
-
     /// <summary>Хто веде після раунду: «Після раунду 3 попереду Влад — 52 очки.»</summary>
     public static PadelSay Leader(int round, string name, string value) => new("table", $"Після раунду {round} попереду {name} — {value}.");
 
@@ -187,187 +212,10 @@ public static class PadelGlek
         return a is >= 11 and <= 14 ? many : b == 1 ? one : b is >= 2 and <= 4 ? few : many;
     }
 
-    // ------------------------------------------------------------------ жарти
-
-    /// <summary>
-    /// Щонайбільше один жарт на дію. Lv 1 — яскраве (серія з 5, камбек, третє «рівно», брейк на сет, сет усуху,
-    /// матч-бол) — звучить і в «Коментатора»; Lv 2 — дрібніше, лише «На повну».
-    /// </summary>
-    static PadelSay? Joke(PadelRules r, PadelReplay after, int t, string? hint, PadelNames n, Random rnd)
-    {
-        var m = after.State;
-        var ev = after.LastEvents;
-        bool Has(string k) => ev.Any(e => e.K == k);
-        PadelSay Say(string[] pool, int lv, int w, int k = 0) => new("joke", Fill(Pick(pool, rnd), n, w, k, r.Points), lv);
-        var setEv = ev.FirstOrDefault(e => e.K is "set" or "match" && e.T >= 0);
-        var brk = ev.Any(e => e.K == "game" && e.Brk);
-        if (setEv is not null && !r.Points && m.Sets.Count > 0)
-        {
-            var w = setEv.T;
-            var last = m.Sets[^1];
-            if (!last.Stb && last.Tb is null && last.G[1 - w] == 0 && last.G[w] >= r.SetTo) return Say(BagelPool, 1, w);
-            if (brk) return Say(BreakPool, 1, w);
-            if (Has("set") && rnd.Next(2) == 0) return Say(SetPool, 2, w);
-            return null;
-        }
-        if (Has("match")) return null;
-        var from = after.Flow.LevelFrom;
-        if (from >= (r.Points ? 5 : 3)) return Say(ComebackPool, 1, t, from);
-        if (brk) return Say(BreakPool, 2, t);
-        if (hint == "Матч-бол" || hint == "Сет-бол")
-        {
-            var team = PadelScore.Hint(m, r)?.Team ?? t;
-            return hint == "Матч-бол" ? Say(MatchBallPool, 1, team) : Say(SetBallPool, 2, team);
-        }
-        if (ev.FirstOrDefault(e => e.K == "deuce") is { } d)
-        {
-            if (d.Decisive) return Say(GoldenPool, 2, t);
-            if (d.N >= 3) return Say(DeucePool, d.N is 3 or 5 ? 1 : 2, t);
-        }
-        var run = 0;
-        for (var i = m.Log.Count - 1; i >= 0 && m.Log[i] == t; i--) run++;
-        switch (run)
-        {
-            case 3: return Say(StreakPool, 2, t, run);
-            case 4: return Say(RegroupPool, 2, t, run);
-            case 5 or 7 or 10:
-            case > 10 when run % 5 == 0:
-                return Say(rnd.Next(2) == 0 ? StreakPool : RegroupPool, 1, t, run);
-        }
-        if (Has("game") && rnd.Next(2) == 0) return Say(GamePool, 2, ev.First(e => e.K == "game").T);
-        return null;
-    }
-
-    static string Pick(string[] pool, Random rnd) => pool[rnd.Next(pool.Length)];
-
-    /// <summary>{W} — команда, що відзначилась, {L} — інша; {Np} — «5 очок», {Nx} — «3 гейми» (у грі на очки — очки).</summary>
-    static string Fill(string s, PadelNames n, int w, int k, bool points) => s
-        .Replace("{W}", n.Team(w), StringComparison.Ordinal)
-        .Replace("{L}", n.Team(1 - w), StringComparison.Ordinal)
-        .Replace("{Np}", Points(k), StringComparison.Ordinal)
-        .Replace("{Nx}", points ? Points(k) : $"{k} {Pl(k, "гейм", "гейми", "геймів")}", StringComparison.Ordinal);
-
-    static readonly string[] StreakPool =
-    [
-        "{Np} поспіль! {W} розігрілись, як пательня.",
-        "{W} — {Np} поспіль. Хто їх зупинить?",
-        "{W} не зупиняються: {Np} підряд.",
-        "{Np} підряд. {W}, ви там не перегрійтесь.",
-        "Оце серія! {W} забирають усе, що летить.",
-        "{W} у вогні: {Np} без відповіді.",
-    ];
-
-    static readonly string[] RegroupPool =
-    [
-        "{Np} поспіль віддали. {L}, зберіться!",
-        "{L}, зберіться! Ще трохи — і Глек почне вас жаліти.",
-        "{L}, ау! Прокидаємось, корт уже не спить.",
-        "{L}, вдихнули, видихнули — і зберіться.",
-        "Так, {L}: ракетку — в руку, голову — на місце. Зберіться!",
-        "{L}, м’яч не кусається. Зберіться.",
-    ];
-
-    static readonly string[] ComebackPool =
-    [
-        "Оце характер! {W} відіграли {Nx} — і знову рівно.",
-        "{W} повернулись! Було мінус {Nx}, а тепер рівно.",
-        "Камбек! {W} відіграли {Nx}.",
-        "Рано раділи, {L}. {W} відіграли {Nx}.",
-        "{W} як ті коти: впали — і знову на всі чотири лапи. Рівно!",
-        "Гра починається спочатку! {W} відіграли {Nx}.",
-    ];
-
-    static readonly string[] DeucePool =
-    [
-        "Знову рівно. Я вже чайник поставив.",
-        "Рівно. Цей гейм можна продавати як серіал.",
-        "І знову рівно. Глек почав рахувати овець.",
-        "Рівно. Хтось, будь ласка, виграйте вже цей гейм.",
-        "Рівно! Такими темпами доведеться доплачувати за оренду.",
-        "Знову сорок — сорок. Ви там часом не домовились?",
-    ];
-
-    static readonly string[] BreakPool =
-    [
-        "Брейк! Подача не врятувала.",
-        "Брейк! {W} забрали чужу подачу.",
-        "Брейк! {L}, подача була ваша — а гейм ні.",
-        "Брейк! Хто подає — той не завжди виграє.",
-        "Брейк! {W} вкрали гейм і навіть не червоніють.",
-    ];
-
-    static readonly string[] BagelPool =
-    [
-        "Сет усуху! Бублик — гарячий, з маком.",
-        "Бублик! {L}, це вам до чаю.",
-        "Сет на нуль! {W}, а ви жорсткі.",
-        "Ні одного гейму! {L}, нічого, буває й таке.",
-        "Бублик! Глек такого не бачив із минулого четверга.",
-    ];
-
-    static readonly string[] SetPool =
-    [
-        "{L}, нічого: в наступному сеті відіграєтесь.",
-        "{W} забирають сет. Глек аплодує стоячи.",
-        "Сет є! {W}, хто вам дозволив так грати?",
-    ];
-
-    static readonly string[] MatchBallPool =
-    [
-        "Хто нервує — дихайте.",
-        "{W}, не розплескайте.",
-        "{L}, саме час творити дива.",
-        "Глек затамував подих.",
-        "Один розіграш до слави.",
-    ];
-
-    static readonly string[] SetBallPool =
-    [
-        "{W}, не розгубіть.",
-        "{L}, тримайтеся.",
-        "Найцікавіше починається.",
-        "Не поспішайте — м’яч нікуди не втече.",
-    ];
-
-    static readonly string[] GoldenPool =
-    [
-        "Один розіграш — і все вирішиться.",
-        "Приймаючі, обирайте бік з розумом.",
-        "Тиша на корті.",
-        "На кону цілий гейм.",
-        "Зараз хтось стане героєм.",
-    ];
-
-    static readonly string[] UndoPool =
-    [
-        "Передумали? Повертаю. Я нікому не скажу.",
-        "Скасовано. Глек нічого не бачив.",
-        "Добре, переграємо. Ніби нічого й не було.",
-        "Відмотуємо назад. Хто там помилився — признавайтесь.",
-        "Повертаю. Головне — чесність.",
-        "Скасовано. Хтось тицьнув не туди, буває.",
-    ];
-
-    static readonly string[] RestPool =
-    [
-        "Хвилинка на воду. Хто програв — той несе пляшки.",
-        "Перерва! Ковток води — і наступний раунд уже чекає.",
-        "Ковтніть води — і далі. Глек розслаблятись не дає.",
-        "Перепочиньте трохи. Ракетки на місці? Тоді скоро поїхали.",
-        "Водичка, рушничок — і назад на корт.",
-    ];
-
-    static readonly string[] GamePool =
-    [
-        "{W} складають гейм у кишеню.",
-        "{L}, наступний гейм ваш. Мабуть.",
-        "{W} працюють, як годинник.",
-        "{L}, Глек у вас вірить. Трошки.",
-        "Акуратно, без зайвих рухів. {W} задоволені.",
-    ];
-
     /// <summary>Фрази без імен — їх варто озвучити ще на старті сервера: «x — y» гейму, тайбрейку, службові, жарти.</summary>
-    public static IEnumerable<string> CommonPhrases()
+    public static IEnumerable<PadelSay> CommonPhrases() => Service().Select(s => new PadelSay("pt", s)).Concat(PadelJokes.Common());
+
+    static IEnumerable<string> Service()
     {
         foreach (var a in Words) foreach (var b in Words) yield return $"{a} — {b}";
         for (var a = 0; a <= 10; a++) for (var b = 0; b <= 10; b++) yield return $"{a} — {b}";
@@ -375,8 +223,5 @@ public static class PadelGlek
         foreach (var s in new[] { "Золоте очко.", "Вирішальне очко.", "Матч-бол.", "Сет-бол.", "Брейк-пойнт.", "Останній розіграш.",
                      "Зміна сторін.", "Тайбрейк до семи!", "Супертайбрейк до десяти!", "Кінець! Нічия.", VoiceTest })
             yield return s;
-        foreach (var pool in new[] { DeucePool, MatchBallPool, SetBallPool, GoldenPool, UndoPool, RestPool, BagelPool, BreakPool, GamePool, SetPool })
-            foreach (var s in pool.Where(x => !x.Contains('{')))
-                yield return s;
     }
 }

@@ -149,6 +149,19 @@ public sealed class SvoyaVoiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Failed_line_gets_another_try_when_asked_again_later()
+    {
+        _engine.Broken.Add("моргнула мережа");
+        _tts.Enqueue("ostap", ["моргнула мережа"]);
+        await Drain();
+        _engine.Broken.Clear();
+        _tts.RetryAfter = TimeSpan.Zero;   // «хвилина минула»
+        _tts.Enqueue("ostap", ["моргнула мережа"]);
+        await Drain();
+        Assert.NotNull(_tts.TryGet("ostap", "моргнула мережа"));
+    }
+
+    [Fact]
     public async Task Disabled_voice_does_nothing()
     {
         _opts.Enabled = false;

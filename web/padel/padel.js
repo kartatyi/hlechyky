@@ -50,11 +50,12 @@
     /// «за 25 хв», «2 год 5 хв тому» — для годинника оренди й стрічок.
     span(ms) { const m = Math.max(0, Math.round(Math.abs(ms) / 60000)); const h = Math.floor(m / 60); return h ? h + ' год' + (m % 60 ? ' ' + (m % 60) + ' хв' : '') : m + ' хв'; },
 
-    /// Запит до сервера. body — об'єкт (тоді POST, якщо method не дано). Відмова сервера ({ok:false, message}) —
+    /// Запит до сервера. body — об'єкт чи Blob (тоді POST, якщо method не дано). Відмова сервера ({ok:false, message}) —
     /// тост і throw, щоб виклик міг зупинитись: `try { await P.api(...) } catch { return; }`.
     async api(path, body, method) {
       const opt = { method: method || (body !== undefined ? 'POST' : 'GET'), headers: {}, credentials: 'same-origin' };
-      if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+      if (body instanceof Blob) { opt.headers['Content-Type'] = body.type || 'application/octet-stream'; opt.body = body; }
+      else if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
       let res, data = null;
       try { res = await fetch(path.startsWith('/') ? path : '/api/padel/' + path, opt); }
       catch (e) { P.toast('Нема зв\'язку з сервером', 'bad'); throw e; }

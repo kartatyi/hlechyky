@@ -223,7 +223,10 @@ public sealed class TtsService(ITtsEngine engine, IOptionsMonitor<TtsOptions> op
     readonly LinkedList<Job> _queue = new();
     readonly Dictionary<string, LinkedListNode<Job>> _queued = [];
     readonly Dictionary<string, double> _ready = [];
-    readonly HashSet<string> _failed = [];
+    /// <summary>Що не озвучилось і коли.</summary>
+    readonly Dictionary<string, long> _failed = [];
+    /// <summary>Скільки після невдачі репліку не пробуємо: мережа могла лише моргнути, а лежить — нема чого товкти чергу.</summary>
+    public TimeSpan RetryAfter { get; set; } = TimeSpan.FromMinutes(1);
     /// <summary>Репліки, яких на диску точно нема (уже дивились) — щоб <see cref="TryGet"/> не ліз туди щотика.</summary>
     readonly HashSet<string> _missing = [];
     const int MaxMissing = 20_000;
@@ -241,7 +244,8 @@ public sealed class TtsService(ITtsEngine engine, IOptionsMonitor<TtsOptions> op
     /// <summary>Що з налаштувань міняє звук — те й у ключі кешу: швидкість і стеля пауз (без стискання — сама швидкість, як раніше).</summary>
     public static string Shape(string rate, int pauseMs) => pauseMs > 0 ? $"{rate}|p{pauseMs}" : rate;
 
-    public string HashOf(string voice, string text) => Hash(voice, Shape(O.Rate, O.PauseMs), text);
+    /// <summary>rate — свій темп репліки (Падельня жартує повільніше, ніж рахує); null — загальний, з налаштувань.</summary>
+    public string HashOf(string voice, string text, string? rate = null) => Hash(voice, Shape(rate ?? O.Rate, O.PauseMs), text);
 
     /// <summary>
     /// Готова репліка або null. Файл із попереднього запуску підхоплюється за його <c>.sec</c> — але на диск по
@@ -249,15 +253,15 @@ public sealed class TtsService(ITtsEngine engine, IOptionsMonitor<TtsOptions> op
     /// запам'ятовується (<see cref="_missing"/>). Новий файл у кеші з'являється лише з рук воркера, а той кладе
     /// репліку в <see cref="_ready"/> сам, тож запам'ятований промах нічого не губить.
     /// </summary>
-    public TtsClip? TryGet(string voice, string text)
+    public TtsClip? TryGet(string voice, string text, string? rate = null)
     {
         if (!Enabled || string.IsNullOrWhiteSpace(text)) return null;
-        var hash = HashOf(voice, text);
+        var hash = HashOf(voice, text, rate);
         var mp3 = Path.Combine(CacheDir, hash + ".mp3");
         lock (_lock)
         {
             if (_ready.TryGetValue(hash, out var sec)) return new TtsClip(hash, mp3, sec);
-            if (_missing.Contains(hash) || _failed.Contains(hash)) return null;
+            if (_missing.Contains(hash) || _failed.ContainsKey(hash)) return null;
         }
         var known = ReadSeconds(hash);
         lock (_lock)
@@ -286,12 +290,13 @@ public sealed class TtsService(ITtsEngine engine, IOptionsMonitor<TtsOptions> op
 
     /// <summary>
     /// Поставити репліки в чергу. <paramref name="urgent"/> — на самий початок (гра чекає саме на неї зараз),
-    /// інакше в кінець. Уже готові, уже в черзі й ті, що вже не вдались, — пропускаються.
+    /// інакше в кінець. Уже готові, уже в черзі й ті, що щойно не вдались, — пропускаються. <paramref name="tempo"/> — свій
+    /// темп цих реплік, null — загальний.
     /// </summary>
-    public void Enqueue(string voice, IEnumerable<string> texts, bool urgent = false)
+    public void Enqueue(string voice, IEnumerable<string> texts, bool urgent = false, string? tempo = null)
     {
         if (!Enabled) return;
-        var rate = O.Rate;
+        var rate = tempo ?? O.Rate;
         var pause = O.PauseMs;
         var shape = Shape(rate, pause);
         var added = false;
@@ -302,7 +307,7 @@ public sealed class TtsService(ITtsEngine engine, IOptionsMonitor<TtsOptions> op
                 var text = raw?.Trim() ?? "";
                 if (text.Length == 0) continue;
                 var hash = Hash(voice, shape, text);
-                if (_ready.ContainsKey(hash) || _failed.Contains(hash)) continue;
+                if (_ready.ContainsKey(hash) || (_failed.TryGetValue(hash, out var at) && Environment.TickCount64 - at < RetryAfter.TotalMilliseconds)) continue;
                 if (_queued.TryGetValue(hash, out var node))
                 {
                     // node.List == null — воркер уже озвучує цю репліку, пересувати нема чого
@@ -363,7 +368,7 @@ public sealed class TtsService(ITtsEngine engine, IOptionsMonitor<TtsOptions> op
             if (seconds <= 0) { Fail(job); return; }
             File.Move(part, mp3, overwrite: true);
             await File.WriteAllTextAsync(Path.Combine(CacheDir, job.Hash + ".sec"), seconds.ToString("0.###", CultureInfo.InvariantCulture), ct);
-            lock (_lock) _ready[job.Hash] = seconds;
+            lock (_lock) { _ready[job.Hash] = seconds; _failed.Remove(job.Hash); }
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
@@ -377,10 +382,10 @@ public sealed class TtsService(ITtsEngine engine, IOptionsMonitor<TtsOptions> op
         }
     }
 
-    /// <summary>Не вийшло — більше не пробуємо (до рестарту): гра прочитає цю репліку без голосу.</summary>
+    /// <summary>Не вийшло — гра прочитає цю репліку без голосу; попросять знову за <see cref="RetryAfter"/> — спробуємо ще.</summary>
     void Fail(Job job)
     {
-        lock (_lock) _failed.Add(job.Hash);
+        lock (_lock) _failed[job.Hash] = Environment.TickCount64;
         log.LogInformation("озвучка не вдалась: «{Text}»", Short(job.Text));
     }
 

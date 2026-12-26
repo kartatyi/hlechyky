@@ -30,6 +30,7 @@ public static class PadelPlaySetup
         services.AddSingleton<PadelTours>();
         services.AddSingleton<PadelWatches>();
         services.AddSingleton<PadelPulse>();
+        services.AddSingleton<PadelTaught>();
         services.AddSingleton<IPadelHistory, PadelHistory>();
         services.AddSingleton<IPadelLobby, PadelLobby>();
     }
@@ -62,6 +63,7 @@ public static class PadelPlaySetup
         api.MapPost("/tournaments/{id}/delete", (string id, HttpContext c, PadelTours t) => t.Delete(id, PadelWho.Of(c)).Http());
 
         PadelWatches.Map(api);
+        PadelTaught.Map(api);
         api.MapGet("/lobby", (IPadelLobby l) => Results.Json(l.Summary()));
     }
 
@@ -71,6 +73,7 @@ public static class PadelPlaySetup
         sp.GetRequiredService<PadelTours>();
         var matches = sp.GetRequiredService<PadelMatches>();
         matches.Pulse = sp.GetRequiredService<PadelPulse>();
+        matches.Taught = sp.GetRequiredService<PadelTaught>();
         var log = sp.GetRequiredService<ILoggerFactory>().CreateLogger("Padel");
         try { matches.Warm(); } catch (Exception ex) { log.LogWarning(ex, "Падельня не поставила службові фрази в озвучку"); }
         _clock = new Timer(_ =>
@@ -160,19 +163,22 @@ public static class PadelPlaySetup
     public static IResult Matches(int? live, int? recent, PadelMatches m) =>
         Results.Json(new { matches = recent is { } n && live is null ? m.Recent(n) : m.Live() });
 
-    /// <summary>Кліп голосу табло — лише для фраз, які сервер сам склав (інакше 404).</summary>
-    public static IResult Voice(string file, IPadelVoice voice)
+    /// <summary>Кліп голосу табло — лише для фраз, які сервер сам склав, і записів із «Навчи Глека» (інакше 404).</summary>
+    public static IResult Voice(string file, IPadelVoice voice, PadelTaught taught)
     {
         var id = file.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase) ? file[..^4] : file;
         if (id.Length != 16 || !id.All(Uri.IsHexDigit)) return Results.NotFound();
-        return voice.File(id) is { } path && File.Exists(path) ? Results.File(path, "audio/mpeg") : Results.NotFound();
+        // Шматками — бо Safari просить звук саме так
+        if (voice.File(id) is { } path && File.Exists(path)) return Results.File(path, "audio/mpeg", enableRangeProcessing: true);
+        return taught.File(id) is { } mp3 ? Results.File(mp3, "audio/mpeg", enableRangeProcessing: true) : Results.NotFound();
     }
 
     /// <summary>«▶ Перевірити голос» у налаштуваннях Глека: кліп сталої фрази (ще нема — ставимо в чергу, клієнт перепитає).</summary>
     public static IResult VoiceTest(IPadelVoice voice)
     {
-        var clip = voice.Clip(PadelGlek.VoiceTest);
-        if (clip is null) voice.Want([PadelGlek.VoiceTest], urgent: true);
+        var say = new PadelSay("pt", PadelGlek.VoiceTest);
+        var clip = voice.Clip(say);
+        if (clip is null) voice.Want([say], urgent: true);
         return Results.Json(new { on = voice.On, text = PadelGlek.VoiceTest, clip });
     }
 }

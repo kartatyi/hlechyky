@@ -37,16 +37,20 @@ public sealed class PadelPlayTests : IDisposable
         public bool On => true;
         public HashSet<string> Ready { get; } = [];
         public List<string> Wanted { get; } = [];
-        public string? Clip(string text)
+        /// <summary>Рахунок — сам текст; жарт, мем і жіночий голос — «j|…», «s|…», «w|…».</summary>
+        public static string Key(string? v, string text) => v is null ? text : v + "|" + text;
+        public string? Clip(PadelSay p)
         {
+            if (p.Rec is not null) return $"/api/padel/voice/{p.Rec}.mp3";
+            var key = Key(p.V, p.Text);
             lock (Ready)
             {
-                if (Ready.Contains(text)) return $"/api/padel/voice/{PadelScore.VoiceId(text)}.mp3";
-                Wanted.Add(text);
+                if (Ready.Contains(key)) return $"/api/padel/voice/{PadelScore.VoiceId(key)}.mp3";
+                Wanted.Add(key);
                 return null;
             }
         }
-        public void Want(IEnumerable<string> texts, bool urgent = false) { lock (Ready) Wanted.AddRange(texts); }
+        public void Want(IEnumerable<PadelSay> parts, bool urgent = false) { lock (Ready) Wanted.AddRange(parts.Select(p => Key(p.V, p.Text))); }
         public HashSet<string> WantedNow() { lock (Ready) return [.. Wanted]; }
         public string? File(string id) => null;
     }
@@ -61,6 +65,8 @@ public sealed class PadelPlayTests : IDisposable
         public PadelPlayers Players { get; private set; } = null!;
         public PadelMatches Matches { get; private set; } = null!;
         public PadelTours Tours { get; private set; } = null!;
+        public PadelPulse Pulse { get; private set; } = null!;
+        public PadelTaught Taught { get; private set; } = null!;
         public FixedOptions<PadelOptions> Options { get; } = new(new PadelOptions());
 
         public static readonly string[] Nicks = ["Влад", "Микола", "Smaug", "Андрій", "Оля", "Таня", "Діма", "Костя", "Ірина", "Сашко", "Петро", "Іра"];
@@ -77,6 +83,9 @@ public sealed class PadelPlayTests : IDisposable
             var ping = new PadelPing(W, Clock);
             Matches = new PadelMatches(Tmp.Db, Players, W, V, new NoPadelAgenda(), Clock, ping, Options, new FixedOptions<SiteOptions>(new SiteOptions()));
             Tours = new PadelTours(Tmp.Db, Players, Matches, W, new NoPadelAgenda(), Clock, ping, new FixedOptions<SiteOptions>(new SiteOptions()));
+            Matches.Pulse = Pulse = new PadelPulse(Tmp.Db, Matches, Clock);
+            Matches.Taught = Taught = new PadelTaught(Tmp.Db, Players, V, Clock, new FixedOptions<YtDlpOptions>(new YtDlpOptions()),
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<PadelTaught>.Instance);
             ping.Summary = () => new PadelLobby(Matches, Tours, Players, new NoPadelAgenda()).Summary();
         }
 
@@ -280,7 +289,7 @@ public sealed class PadelPlayTests : IDisposable
         var clip = Views.Json(_r.Matches.View(id)).GetProperty("last").GetProperty("say").GetProperty("clip").GetString();
         Assert.Equal($"/api/padel/voice/{PadelScore.VoiceId("нуль — п’ятнадцять")}.mp3", clip);
         Assert.Contains("нуль — тридцять", _r.V.Wanted);
-        Assert.Equal(404, ((IStatusCodeHttpResult)PadelPlaySetup.Voice("0123456789abcdef.mp3", _r.V)).StatusCode);
+        Assert.Equal(404, ((IStatusCodeHttpResult)PadelPlaySetup.Voice("0123456789abcdef.mp3", _r.V, _r.Taught)).StatusCode);
     }
 
     [Fact]

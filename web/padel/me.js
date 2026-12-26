@@ -250,7 +250,7 @@
 
   function renderProfile() {
     const el = host && host.querySelector('.me-prof');
-    if (el && P.me.pid) P.profile.render(el, P.me.pid, { own: true });
+    if (el && P.me.pid) return P.profile.render(el, P.me.pid, { own: true });
   }
 
   Padel.tab({
@@ -265,10 +265,12 @@
       el.innerHTML = '<div class="me-prof"></div>'
         + '<h3 class="pf-h3">💳 Мої банки</h3><div class="card me-bcard"><div class="me-banks stack"></div></div>'
         + '<h3 class="pf-h3">⌚ Годинник на корті</h3><div class="card"><div class="me-watches stack"></div></div>'
+        + '<h3 class="pf-h3 me-teach-h">✍ Навчи Глека <span class="small">— своя фраза на корті</span></h3><div class="card me-teach"></div>'
         + '<div class="me-pulse" hidden><h3 class="pf-h3">❤️ Пульс за вечір <span class="small">— бачиш лише ти</span></h3><div class="card"></div></div>'
         + '<div class="me-gcard" hidden><h3 class="pf-h3">🙋 Це був я</h3><div class="card"><div class="muted small" style="margin-bottom:8px">Грав гостем, поки не мав акаунта? '
         + 'Прив\'яжи — і вся історія переїде до тебе.</div><div class="me-guests stack"></div></div></div>'
         + '<div class="muted small me-foot">Ти — <b>' + esc(P.me.nick) + '</b>. Вийти чи змінити акаунт — <a href="/">на головній</a>.</div>';
+      P.teach.mount(el.querySelector('.me-teach'));
       el.addEventListener('click', (e) => {
         const t = e.target;
         if (t.closest('[data-copy]')) { P.bank.copy(t.closest('[data-copy]').dataset.copy, 'Номер картки скопійовано'); return; }
@@ -297,9 +299,12 @@
       });
       P.on('rating', () => { if (!host.hidden) renderProfile(); });
     },
-    show() {
+    show(el, arg) {
       if (!P.me.account) return;
-      renderProfile(); loadBanks(); paintGuests(true); paintWatches(); paintPulse();
+      const all = [renderProfile(), loadBanks(), paintGuests(true), paintWatches(), paintPulse(), P.teach.show()];
+      // «#me/teach» із шторки Глека: розділ — під довгою статистикою, тож гортаємо, коли все стало на місце
+      if (arg === 'teach') Promise.allSettled(all).then(() => el.querySelector('.me-teach-h').scrollIntoView({ block: 'start' }));
     },
+    hide() { if (P.me.account) P.teach.hide(); },
   });
 })();

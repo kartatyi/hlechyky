@@ -67,7 +67,7 @@ public sealed class FfmpegAnthemCutter(IOptionsMonitor<YtDlpOptions> yt) : IAnth
     /// <see cref="ChatFileKind.Sniff"/> як звук чи відео, плюс сирий AAC (ADTS) і все, що качає yt-dlp (m4a, opus, webm).
     /// </summary>
     public const string Formats = "mp3,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,flac,wav,aac";
-    static readonly string[] InputGuard = ["-protocol_whitelist", "file", "-format_whitelist", Formats];
+    public static readonly string[] InputGuard = ["-protocol_whitelist", "file", "-format_whitelist", Formats];
 
     public async Task<AnthemProbe?> ProbeAsync(string path, CancellationToken ct)
     {

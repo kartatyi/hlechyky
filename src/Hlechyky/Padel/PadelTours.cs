@@ -531,6 +531,7 @@ public sealed class PadelTours : IPadelTourLink
         object? view = null;
         var seq = lm.Last?.Seq ?? 0;
         var say = new List<PadelSay>();
+        var rest = false;
         lock (_lock)
         {
             if (lm.Tour is not { } tr || Find(tr.Id) is not { } t || tr.Round > t.Rounds.Count) return;
@@ -543,24 +544,24 @@ public sealed class PadelTours : IPadelTourLink
             {
                 m.Sa = s.Pts[0]; m.Sb = s.Pts[1]; m.By = by; m.At = _clock.UtcNow;
                 Advance(t);
-                say = Outro(t, tr.Round - 1, new Random(PadelGlek.Seed(lm.Id, lm.Journal.Count, 3)));
+                rest = tr.Round < t.Rounds.Count;
+                say = Outro(t, tr.Round - 1);
             }
             Save(t);
             view = View(t);
         }
         Changed(view, rating: true);
-        _matches.Append(lm.Key, seq, say);
+        _matches.Append(lm.Key, seq, say, rest);
     }
 
     /// <summary>
-    /// Що Глек каже після матчу турніру: перерва (якщо далі ще є раунд), хто веде (коли раунд дограли всі корти), а
-    /// після останнього раунду — п'єдестал за таблицею.
+    /// Що Глек каже після матчу турніру (про перерву, коли далі ще є раунд, — <see cref="PadelJokes.Rest"/>): хто веде
+    /// (коли раунд дограли всі корти), а після останнього раунду — п'єдестал за таблицею.
     /// </summary>
-    List<PadelSay> Outro(PadelTourRec t, int k, Random rnd)
+    List<PadelSay> Outro(PadelTourRec t, int k)
     {
         var list = new List<PadelSay>();
         var next = k + 1 < t.Rounds.Count;
-        if (next) list.Add(PadelGlek.Rest(rnd));
         if (!t.Rounds[k].Done) return list;
         var table = Table(t, k + 1).Where(x => x.Pl > 0).ToList();
         if (table.Count == 0) return list;

@@ -51,8 +51,33 @@
 .me-w { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 0; }
 .me-wform { display: flex; gap: 8px; }
 .me-wform .inp { flex: 1; min-width: 0; letter-spacing: .15em; }
+/* ✍ Навчи Глека (teach.js) */
+.me-teach-h { scroll-margin-top: 112px; }
+.tc-r { display: flex; gap: 8px; }
+.tc-l { flex: none; width: 40px; line-height: 40px; color: var(--muted); }
+.tc-c { flex: 1; min-width: 0; min-height: 40px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.tc-sc { display: inline-flex; align-items: center; gap: 6px; font-weight: 800; }
+.tc-sc .inp { width: 48px; text-align: center; font-weight: 700; }
+.tc-ev { flex: 1 1 170px; max-width: 260px; }
+.tc-text { flex: 1; }
+.tc-rec { flex: 1; min-width: 0; }
+.tc-rec .btn.on { border-color: var(--danger); color: var(--danger); }
+.tc-bar { flex: 1; height: 6px; min-width: 60px; border-radius: 3px; background: var(--panel3); overflow: hidden; }
+.tc-bar i { display: block; width: 0; height: 100%; background: var(--danger); }
+.tc-list .lbl { margin: 16px 0 2px; }
+.tc-p { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid rgba(47,77,61,.55); }
+.tc-p:last-child { border-bottom: 0; }
+.tc-at { flex: none; width: 64px; font-size: 12px; line-height: 1.25; color: var(--accent); }
+.tc-at.num { font-size: 17px; font-weight: 800; }
+.tc-t { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.tc-list .btn.on { box-shadow: inset 0 0 0 1px var(--accent); }
+.tc-list details { margin-top: 14px; }
+.tc-list summary { cursor: pointer; }
 @media (max-width: 640px) {
   .pf-r b { font-size: 26px; }
   .pf-badges { grid-template-columns: repeat(2, 1fr); }
   .pf-tiles { grid-template-columns: repeat(3, 1fr); }
+  .me-teach-h { scroll-margin-top: 62px; }
+  .tc-c .seg button { padding: 6px 5px; font-size: 13px; }
+  .tc-ev { max-width: none; }
 }

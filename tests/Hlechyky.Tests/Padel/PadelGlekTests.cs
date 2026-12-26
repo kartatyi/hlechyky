@@ -32,6 +32,7 @@ public sealed class PadelGlekTests : IDisposable
 
     static List<(string, string)> Facts(List<PadelSay> x) => [.. x.Where(p => p.K != "joke").Select(p => (p.K, p.Text))];
     static PadelSay? Joke(List<PadelSay> x) => x.SingleOrDefault(p => p.K == "joke");
+    static string Text(List<PadelSay> x) => Joke(x)!.Text;
     static string Rep(char c, int n) => new(c, n);
 
     // ============================================================ рахунок
@@ -44,7 +45,9 @@ public sealed class PadelGlekTests : IDisposable
         Assert.Equal([("pt", "Перевага: Smaug і Андрій"), ("hint", "Брейк-пойнт.")], Facts(After(Def, "1110001")));
         var love = After(Def, "1111");
         Assert.Equal([("game", "Гейм — Smaug і Андрій. Ведуть 1 — 0."), ("ends", "Зміна сторін."), ("srv", "Подає Smaug.")], Facts(love));
-        Assert.Equal(2, Joke(love)!.Lv);   // брейк — дрібниця, лише «На повну»
+        Assert.StartsWith(N.Slot("A0") + ": нуль із чотирьох на подачі.", Text(love));   // подавач програв усі чотири
+        Assert.StartsWith("Брейк!", Text(After(Def, "01111")));
+        Assert.Equal(2, Joke(After(Def, "01111"))!.Lv);   // брейк — дрібниця, лише «На повну»
         Assert.Equal("Гейм — Smaug і Андрій. 2 — 1 на користь Влада і Миколи.", After(Def, "000000001111")[0].Text);
         Assert.Equal("Гейм — Влад і Микола. 1 — 1.", After(Def, "11110000")[0].Text);
         var golden = new PadelRules(Deuce: "golden");
@@ -91,10 +94,9 @@ public sealed class PadelGlekTests : IDisposable
         Assert.Equal(1, back.Lv);
         Assert.Equal(0, PadelScore.Replay(Def, Order, J(Rep('0', 12) + Rep('1', 8))).Flow.LevelFrom);
         Assert.Equal(1, Joke(After(Pts16, "11" + Rep('0', 5)))!.Lv);
-        Assert.Equal(2, Joke(After(Pts16, "11" + Rep('0', 3)))!.Lv);
-        var regroup = Joke(After(Pts16, "11" + Rep('0', 4)))!;
-        Assert.Equal(2, regroup.Lv);
-        Assert.Contains("Smaug і Андрій", regroup.Text);
+        // Третє й четверте поспіль Глек часом лишає «На повну» — щоб п'яте в «Коментатора» не втрапило в паузу
+        foreach (var n in new[] { 3, 4 })
+            Assert.Equal([1, 2], Enumerable.Range(1, 30).Select(seed => Joke(After(Pts16, "11" + Rep('0', n), seed))!.Lv).Distinct().Order());
         Assert.Null(Joke(After(Pts16, "1100")));
         // Той самий сід — той самий жарт: саме тому фразу наступного очка можна озвучити наперед
         Assert.Equal(After(Def, "000000001111", 42), After(Def, "000000001111", 42));
@@ -130,9 +132,9 @@ public sealed class PadelGlekTests : IDisposable
     static string U(string nick) => PadelPlayTests.Rig.U(nick);
     static string[] Ps(int n) => [.. PadelPlayTests.Rig.Nicks.Take(n).Select(U)];
 
-    static List<(string K, string Text, int Lv)> Parts(JsonElement m) =>
+    static List<(string K, string Text, int Lv, string? V)> Parts(JsonElement m) =>
         [.. m.GetProperty("last").GetProperty("say").GetProperty("parts").EnumerateArray()
-            .Select(x => (x.GetProperty("k").GetString()!, x.GetProperty("text").GetString()!, x.GetProperty("lv").GetInt32()))];
+            .Select(x => (x.GetProperty("k").GetString()!, x.GetProperty("text").GetString()!, x.GetProperty("lv").GetInt32(), x.GetProperty("v").GetString()))];
 
     JsonElement Act(string id, string a, int? t = null) => Body(_r.Matches.Act(id, Who("Влад"), new PadelActRequest(a, t, null, null))).GetProperty("match");
 
@@ -142,14 +144,17 @@ public sealed class PadelGlekTests : IDisposable
         string[][] teams = [[U("Влад"), U("Микола")], [U("Smaug"), U("Андрій")]];
         var m = Body(_r.Matches.Create(Who("Влад"), new PadelMatchRequest(teams, Free, "B1", null, null))).GetProperty("match");
         var id = m.GetProperty("id").GetString()!;
-        Assert.Equal([("match", "Нова гра! Влад і Микола проти Smaug і Андрія.", 0), ("srv", "Першим подає Андрій.", 0)], Parts(m));
+        var start = Parts(m);
+        Assert.Equal(["match", "joke", "srv"], start.Select(p => p.K));   // посередині — ставка на сметану
+        Assert.Equal("Нова гра! Влад і Микола проти Smaug і Андрія.", start[0].Text);
+        Assert.Equal("Першим подає Андрій.", start[2].Text);
         var rnd = new Random(7);
         var jokes = 0;
         for (var i = 0; i < 160; i++)
         {
             var ahead = _r.V.WantedNow();
             m = Act(id, "point", rnd.Next(3) == 0 ? 1 : 0);
-            foreach (var p in Parts(m)) Assert.Contains(p.Text, ahead);
+            foreach (var p in Parts(m)) Assert.Contains(PadelPlayTests.Voice.Key(p.V, p.Text), ahead);
             jokes += Parts(m).Count(p => p.K == "joke");
         }
         Assert.True(jokes > 3, $"жартів: {jokes}");

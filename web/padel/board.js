@@ -182,7 +182,7 @@
       + '<div class="net"></div>'
       + '<div class="half b" data-t="1"><div class="tn" id="tn1"></div><div class="pts" id="pts1">0</div><div class="gms" id="gm1"></div></div></div>'
       + '<div class="b-msg" id="bMsg"></div><div class="b-bar" id="bBar"></div><div class="b-next" id="bNext" hidden></div></div>'
-      + '<div class="under"><div class="card glek"><div class="glek-av">🏺</div><div><b>Дядько Глек</b><div id="bdGlek" class="bd-glek muted"></div></div></div>'
+      + '<div class="under"><div class="card glek"><div class="glek-av" id="bdAv">🏺</div><div><b id="bdWho">Дядько Глек</b><div id="bdGlek" class="bd-glek muted"></div></div></div>'
       + '<div class="card"><div class="mom-h"><b>Хвиля матчу</b><span id="bdStreak" class="muted small"></span></div><div id="bdMom" class="mom-bars"></div></div></div>'
       + '<div id="bdAfter"></div>';
     paintRadio();
@@ -350,6 +350,8 @@
       const s = Math.max(0, Math.ceil((autoAt - Date.now()) / 1000)), el = $('#bNxS'), bar = $('#bNxBar');
       if (el) el.textContent = s;
       if (bar) bar.style.width = Math.round(100 * s / AUTO_S) + '%';
+      // Глек ще договорює (ставка, перерва, хто веде) — хай скінчить, але не довше 15 с
+      if (s <= 0 && (audio || vq.length) && Date.now() - autoAt < 15000) return;
       if (s <= 0) { stop(); autoKey = 'stop:' + key; nextOnBoard(); }
     }, 250);
   }
@@ -407,9 +409,15 @@
     el.textContent = text; el.classList.add('show');
     clearTimeout(msgT); msgT = setTimeout(() => el.classList.remove('show'), ms || 2300);
   }
-  function glek(text) {
+  /// p — частина фрази з сервера: v — чий голос (w — жіночий, r — чийсь запис), by — хто навчив цього Глека
+  function glek(text, p) {
     const el = $('#bdGlek'); if (!el) return;
-    el.textContent = text; el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
+    const v = p && p.v, by = (p && p.by) || '', s = text || '…своїм голосом', wh = $('#bdWho');
+    const who = v === 'r' ? by : (v === 'w' ? 'З трибуни' : 'Дядько Глек') + (by ? ' · ✍ ' + by : '');
+    if (el.textContent === s && wh.textContent === who) return;
+    el.textContent = s; el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
+    $('#bdAv').textContent = v === 'w' ? '👩' : v === 'r' ? '🎤' : '🏺';
+    wh.textContent = who;
   }
   function glekHello() {
     const m = cur;
@@ -434,7 +442,7 @@
     if (l.seq === seq) {
       // Турнір дописав своє до кінця матчу (перерва, хто веде, п’єдестал) — жарт і в бульбашку
       const nj = l.seq === vSeq ? partsOf(l).slice(vTaken).find((p) => p.k === 'joke' || p.k === 'table') : null;
-      if (nj) glek(nj.text);
+      if (nj) glek(nj.text, nj);
       say(l, false); return;
     }
     seq = l.seq;
@@ -445,8 +453,8 @@
       boardMsg(l.text, long ? 4200 : ev.includes('undo') ? 1200 : 2300);
     }
     react(m, ev, l.text || '');
-    const g = gset(), joke = partsOf(l).find((p) => p.k === 'joke' && (p.lv || 1) <= Math.max(1, g.jokes));
-    if (joke) glek(joke.text);
+    const g = gset(), jokes = partsOf(l).filter((p) => p.k === 'joke' && (p.lv || 1) <= Math.max(1, g.jokes)), joke = jokes.find((p) => p.by) || jokes[0];
+    if (joke) glek(joke.text, joke);
     say(l, true);
   }
 
@@ -478,17 +486,28 @@
   // ------------------------------------------------------------------ голос: Глек на корті
 
   /// Що казати — налаштування цього телефона (говорить один, його й налаштовують). Частини фрази сервер позначає
-  /// видом (pt, srv, game…); жарт — ще й рівнем: 1 — і «Коментатор», 2 — лише «На повну».
+  /// видом (pt, srv, game…); жарт — ще й рівнем: 1 — і «Коментатор», 2 — лише «На повну». gap — жарт не частіше ніж раз
+  /// на стільки очок; must (сікс севен, ооу май, не чує баба, ставка на сметану, чого навчили) паузи не чекає.
   const GK = [['pt', 'Рахунок після кожного очка'], ['srv', 'Хто подає'], ['game', 'Гейм і сет із рахунком'], ['ends', 'Зміна сторін'],
     ['hint', 'Матч-бол, сет-бол, брейк-пойнт'], ['match', 'Старт і кінець матчу, п’єдестал'], ['pairs', 'Нові пари й хто відпочиває'],
     ['table', 'Хто веде після раунду'], ['clock', 'Оренда: «10 хвилин», «скінчилась»']];
-  const PRESETS = [['judge', '⚖ Суддя', 0, ['table']], ['comm', '🎙 Коментатор', 1, ['table']], ['full', '🏺 На повну', 2, []]];
+  const PRESETS = [['judge', '⚖ Суддя', 0, ['table'], 3], ['comm', '🎙 Коментатор', 1, ['table'], 3], ['full', '🏺 На повну', 2, [], 1]];
+  const GAPS = [[1, 'щоочка'], [3, 'раз на 3'], [5, 'раз на 5'], [8, 'раз на 8']];
   function gset() {
-    const g = P.pref('glek') || {};
-    return { jokes: g.jokes == null ? 1 : +g.jokes, off: Array.isArray(g.off) ? g.off : ['table'] };
+    const g = P.pref('glek') || {}, jokes = g.jokes == null ? 1 : +g.jokes;
+    return { jokes, off: Array.isArray(g.off) ? g.off : ['table'], gap: +g.gap || (jokes === 2 ? 1 : 3), w: g.w !== false, fan: g.fan !== false };
   }
   const presetOf = (g) => (PRESETS.find((x) => x[2] === g.jokes && x[3].length === g.off.length && x[3].every((k) => g.off.includes(k))) || [])[0] || '';
-  const wants = (p, g) => p.k === 'ask' || (p.k === 'joke' ? (p.lv || 1) <= g.jokes : !g.off.includes(p.k));
+  const wants = (p, g) => p.k === 'ask' || (p.k === 'joke' ? (p.lv || 1) <= g.jokes && (g.w || p.v !== 'w') && due(p, g) : !g.off.includes(p.k));
+  /// Чи минула пауза від минулого жарту. Кличемо раз на жарт: дозволений — той, від якого рахуємо далі.
+  let jokeAt = -99;
+  function due(p, g) {
+    const n = ((cur && cur.log) || []).length;
+    if (jokeAt > n) jokeAt = n;   // очко скасували
+    if (!p.must && g.gap > 1 && n - jokeAt < g.gap) return false;
+    jokeAt = n;
+    return true;
+  }
   const partsOf = (l) => !l || !l.say ? [] : l.say.parts || [{ k: 'pt', text: l.say.text, clip: l.say.clip }];
 
   /// Черга частин: грають по одній, щойно кліп є (сервер досилає той самий seq з кліпами). Нова дія перебиває стару
@@ -581,7 +600,14 @@
     if (l.seq !== vSeq) return;
     const parts = partsOf(l);
     for (const it of vq) if (it.seq === l.seq && parts[it.i] && parts[it.i].clip) it.clip = parts[it.i].clip;
-    if (P.pref('voice')) { const g = gset(); for (let i = vTaken; i < parts.length; i++) if (wants(parts[i], g)) vq.push({ seq: l.seq, i, clip: parts[i].clip }); }
+    if (P.pref('voice')) {
+      const g = gset();
+      for (let i = vTaken; i < parts.length; i++) {
+        if (wants(parts[i], g)) vq.push({ seq: l.seq, i, clip: parts[i].clip, p: parts[i] });
+        // Матч виграно — фанфари одразу за «Перемогли …»
+        if (!i && g.fan && (l.events || []).includes('match') && cur.state.winner >= 0) vq.push({ seq: l.seq, i: -1, fan: true });
+      }
+    }
     vTaken = Math.max(vTaken, parts.length);
     pump();
   }
@@ -589,12 +615,14 @@
     clearTimeout(vT); vT = 0;
     if (audio || !vq.length) return;
     const it = vq[0];
+    if (it.fan) { vq.shift(); fanfare(() => pump()); return; }
     if (!it.clip) {
       if (!vHead || vHead.it !== it) vHead = { it, at: Date.now() };
       if (Date.now() - vHead.at > 7000) { vq.shift(); pump(); return; }
       vT = setTimeout(pump, 400); return;
     }
     vq.shift();
+    if (it.p && it.p.k === 'joke') glek(it.p.text, it.p);
     play(it.clip, () => pump());
   }
   function play(clip, done) {
@@ -607,6 +635,36 @@
       const lead = Math.max(duck(true), wakeLead());
       if (lead) setTimeout(go, lead); else go();
     } catch { audio = null; duck(false); done(); }
+  }
+
+  /// 🎺 «Та-та-та — таа!»: три соль і до-мажор. Мідь — пилка крізь фільтр, що відкривається й гасне; гучність — як у Глека.
+  /// Без дотику до сторінки WebAudio мовчить — тоді просто йдемо далі.
+  const FAN = [[392, 0, 0.13, 1], [494, 0, 0.13, 0.6], [392, 0.16, 0.13, 1], [494, 0.16, 0.13, 0.6], [392, 0.32, 0.13, 1], [494, 0.32, 0.13, 0.6],
+    [523.3, 0.5, 1.35, 0.75], [659.3, 0.5, 1.35, 0.75], [784, 0.5, 1.35, 0.75]];
+  function brass(c, out, t0) {
+    return FAN.flatMap(([f, at, d, vol]) => {
+      const t = t0 + at, g = c.createGain(), lp = c.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(500, t); lp.frequency.linearRampToValueAtTime(3200, t + 0.08); lp.frequency.exponentialRampToValueAtTime(900, t + d);
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + 0.03);
+      g.gain.setValueAtTime(vol, t + d - 0.06); g.gain.linearRampToValueAtTime(0, t + d);
+      lp.connect(g); g.connect(out);
+      return [-4, 4].map((cents) => {
+        const o = c.createOscillator();
+        o.type = 'sawtooth'; o.frequency.value = f; o.detune.value = cents;
+        o.connect(lp); o.start(t); o.stop(t + d);
+        return o;
+      });
+    });
+  }
+  function fanfare(done) {
+    const c = ctx();
+    if (!c || c.state !== 'running') { done(); return; }
+    const lead = Math.max(duck(true), wakeLead()) + 30, out = c.createGain();
+    out.gain.value = 0.1; out.connect(c.destination);
+    const src = brass(c, out, c.currentTime + lead / 1000);
+    const a = audio = { pause() { for (const o of src) { try { o.stop(); } catch { /* */ } } } };
+    setTimeout(() => { if (audio !== a) return; lastSound = Date.now(); audio = null; duck(false); done(); }, lead + 1900);
   }
 
   const WAKE_NOTE = {
@@ -624,8 +682,12 @@
       const sw = (k, label, val) => '<label class="gk-sw"><span>' + label + '</span><input type="checkbox" data-gk="' + k + '"' + (val ? ' checked' : '') + '><i></i></label>';
       el.querySelector('#gkBody').innerHTML = sw('voice', '<b>Говорити на цьому телефоні</b>', on)
         + '<div class="gk-rest' + (on ? '' : ' off') + '"><div class="seg gk-pre">' + PRESETS.map(([k, l]) => '<button type="button" data-pre="' + k + '" class="' + (pr === k ? 'on' : '') + '">' + l + '</button>').join('') + '</div>'
-        + '<div class="muted small gk-note">' + (g.jokes === 0 ? 'Лише рахунок і оголошення — без жартів.' : g.jokes === 1 ? 'Жарт — на яскравих моментах: серія, камбек, брейк на сет, матч-бол.' : 'Підколює майже на кожній події, з іменами.') + '</div>'
+        + '<div class="muted small gk-note">' + (g.jokes === 0 ? 'Лише рахунок і оголошення — без жартів.' : g.jokes === 1 ? 'Жарт — на яскравому: мем на рахунок, серія, камбек, подача на всі чотири, глек сметани.' : 'Підколює майже на кожній події, з іменами.') + '</div>'
+        + '<div class="gk-gap' + (g.jokes ? '' : ' off') + '"><span>Жарти — не частіше ніж</span><div class="seg gk-pre">'
+        + GAPS.map(([k, l]) => '<button type="button" data-gap="' + k + '" class="' + (g.gap === k ? 'on' : '') + '">' + l + '</button>').join('') + '</div>'
+        + '<div class="muted small gk-note">«Сікс севен», «ооу май» і «не чує баба» звучать завжди. Придумав свою фразу? <a href="#me/teach" data-teach>Навчи Глека ›</a></div></div>'
         + GK.map(([k, l]) => sw(k, l, !g.off.includes(k))).join('') + sw('joke', 'Жарти й підколки', g.jokes > 0)
+        + sw('w', '👩 Жіночий голос', g.w) + sw('fan', '🎺 Фанфари переможцям', g.fan)
         + '<div class="gk-wake"><span>🔈 Колонка з’їдає початок фрази?</span><div class="seg gk-pre">'
         + WAKES.map(([k, l]) => '<button type="button" data-wake="' + k + '" class="' + (wk === k ? 'on' : '') + '">' + l + '</button>').join('') + '</div>'
         + '<div class="muted small gk-note">' + WAKE_NOTE[wk] + '</div></div>'
@@ -636,14 +698,18 @@
     el.addEventListener('change', (e) => {
       const c = e.target.closest('[data-gk]'); if (!c) return;
       const k = c.dataset.gk, g = gset();
-      if (k === 'voice') { P.pref('voice', c.checked); paintVoice(); if (c.checked) test(); draw(); return; }
+      if (k === 'voice') { P.pref('voice', c.checked); paintVoice(); if (c.checked) test(); else stopVoice(); draw(); return; }
       if (k === 'joke') { g.jokes = c.checked ? 1 : 0; save(g); return; }
+      if (k === 'w' || k === 'fan') { g[k] = c.checked; save(g); return; }
       g.off = c.checked ? g.off.filter((x) => x !== k) : g.off.concat(k);
       save(g);
     });
     el.addEventListener('click', (e) => {
+      if (e.target.closest('[data-teach]')) { sh.close(); return; }
       const b = e.target.closest('[data-pre]');
-      if (b) { const x = PRESETS.find((y) => y[0] === b.dataset.pre); save({ jokes: x[2], off: x[3].slice() }); return; }
+      if (b) { const x = PRESETS.find((y) => y[0] === b.dataset.pre); save(Object.assign(gset(), { jokes: x[2], off: x[3].slice(), gap: x[4] })); return; }
+      const gp = e.target.closest('[data-gap]');
+      if (gp) { save(Object.assign(gset(), { gap: +gp.dataset.gap })); return; }
       const w = e.target.closest('[data-wake]');
       if (w) {
         // одразу й перевірка: чути, як звучить, а «тиша перед» — щоб шелест чи дзвіночок теж заграли
@@ -799,7 +865,7 @@
 
   async function openMatch(id) {
     mode = 'board';
-    if (curId !== id) { curId = id; cur = null; seq = 0; statsFor = ''; tourOf = null; vSeq = 0; vTaken = 0; }
+    if (curId !== id) { stopVoice(); curId = id; cur = null; seq = 0; statsFor = ''; tourOf = null; vSeq = 0; vTaken = 0; jokeAt = -99; }
     shell();
     let m;
     try { m = await P.api('matches/' + encodeURIComponent(id)); }
@@ -1012,8 +1078,8 @@
     id: 'board', icon: '🎾', title: 'Табло', order: 1,
     mount(h) {
       host = h; host.addEventListener('click', onClick);
-      // дотик — єдиний момент, коли браузер дозволяє звук: тоді й будимо WebAudio для колонки
-      host.addEventListener('pointerdown', () => { if (wakeMode() !== 'off' && P.pref('voice')) ctx(); });
+      // дотик — єдиний момент, коли браузер дозволяє звук: тоді й будимо WebAudio для колонки й фанфар (айфону треба click)
+      for (const ev of ['pointerdown', 'click']) host.addEventListener(ev, () => { if (P.pref('voice') && (wakeMode() !== 'off' || gset().fan)) ctx(); });
     },
     show(h, arg) {
       host = h;
