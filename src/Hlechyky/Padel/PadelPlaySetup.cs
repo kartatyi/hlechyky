@@ -29,6 +29,7 @@ public static class PadelPlaySetup
         services.AddSingleton<PadelMatches>();
         services.AddSingleton<PadelTours>();
         services.AddSingleton<PadelWatches>();
+        services.AddSingleton<PadelPulse>();
         services.AddSingleton<IPadelHistory, PadelHistory>();
         services.AddSingleton<IPadelLobby, PadelLobby>();
     }
@@ -69,6 +70,7 @@ public static class PadelPlaySetup
     {
         sp.GetRequiredService<PadelTours>();
         var matches = sp.GetRequiredService<PadelMatches>();
+        matches.Pulse = sp.GetRequiredService<PadelPulse>();
         var log = sp.GetRequiredService<ILoggerFactory>().CreateLogger("Padel");
         try { matches.Warm(); } catch (Exception ex) { log.LogWarning(ex, "Падельня не поставила службові фрази в озвучку"); }
         _clock = new Timer(_ =>

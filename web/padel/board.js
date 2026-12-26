@@ -188,7 +188,6 @@
     paintRadio();
     paintVoice();
     paintTags();
-    syncKeep();
   }
 
   /// 📻 Ефір Глечиків під табло (грає головна, над якою Падельня): під голос Глека він тихішає сам (duck).
@@ -498,13 +497,14 @@
   function stopVoice() { vq = []; clearTimeout(vT); vT = 0; hushWake(); if (audio) { try { audio.pause(); } catch { /* */ } audio = null; duck(false); } }
 
   /// Слабка Bluetooth-колонка: після кількох секунд тиші телефон закриває потік до неї й відкриває знову за 0,5–1,5 с —
-  /// якраз на перших складах Глека. Налаштування цього телефона (pref 'wake'): keep — поки табло відкрите й Глек
-  /// говорить, колонці йде нечутний шум, і потік не закривається; hush / chime — після 5+ с тиші перед фразою 2 с
-  /// ледь чутного шуму чи «дінь-дон», а тоді вже Глек. Коли грає радіо, колонка й так не спить — будильник мовчить.
-  const WAKES = [['off', 'Ні'], ['keep', 'Не засинати'], ['hush', 'Шелест'], ['chime', 'Дзвіночок']];
-  const WAKE_LEAD = 2000, WAKE_QUIET = 5000;
-  const wakeMode = () => { const w = P.pref('wake'); return WAKES.some((x) => x[0] === w) ? w : 'off'; };
-  let actx = null, keepSrc = null, wakeSrc = [], lastSound = 0;
+  /// якраз на перших складах Глека. Налаштування цього телефона (pref 'wake'): knock / chime — за 2 с до фрази стук по
+  /// глечику чи «дінь-дон», колонка прокидається на ньому, а тоді вже Глек. Тихий шум («не засинати», «шелест») не
+  /// допоміг: колонка має його за тишу, тож у кого він стояв — тепер стук. Телефон закриває потік десь за 3 с тиші,
+  /// тому між частинами фрази, одразу після Глека й під радіо будильник мовчить.
+  const WAKES = [['off', 'Ні'], ['knock', 'Стук'], ['chime', 'Дзвіночок']];
+  const WAKE_LEAD = 2000, WAKE_QUIET = 2500;
+  const wakeMode = () => { const w = P.pref('wake'); return w === 'keep' || w === 'hush' ? 'knock' : WAKES.some((x) => x[0] === w) ? w : 'off'; };
+  let actx = null, wakeSrc = [], lastSound = 0;
   /// Звук через WebAudio, а не другий <audio>: так він змішується з Глеком, а не перебиває його. Браузер пускає звук
   /// лише після дотику — тому ctx() кличемо й на кожен дотик до табло (там він і «розмерзає»).
   function ctx() {
@@ -521,30 +521,35 @@
     for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * amp;
     return b;
   }
-  /// «Не засинати»: шум на рівні −64 дБ — людям не чути, а потік до колонки живий.
-  function syncKeep() {
-    const want = wakeMode() === 'keep' && !!P.pref('voice') && mode === 'board' && visible() && !document.hidden;
-    if (!want) { if (keepSrc) { try { keepSrc.stop(); } catch { /* */ } keepSrc = null; } return; }
-    const c = ctx(); if (!c || keepSrc) return;
-    const s = c.createBufferSource();
-    s.buffer = noise(c, 2, 0.0006); s.loop = true; s.connect(c.destination); s.start();
-    keepSrc = s;
-  }
   function hushWake() { for (const s of wakeSrc) { try { s.stop(); } catch { /* */ } } wakeSrc = []; }
   /// Будильник перед фразою: скільки мс чекати з голосом (0 — не треба).
   function wakeLead() {
     const w = wakeMode();
-    if ((w !== 'hush' && w !== 'chime') || P.radio.state === 'live' || Date.now() - lastSound < WAKE_QUIET) return 0;
+    if (w === 'off' || P.radio.state === 'live' || Date.now() - lastSound < WAKE_QUIET) return 0;
     const c = ctx(); if (!c) return 0;
     hushWake();
     const t0 = c.currentTime, sec = WAKE_LEAD / 1000;
     // під усім — шелест із м’яким наростом: колонка прокидається вже на ньому
     const n = c.createBufferSource(), ng = c.createGain();
-    n.buffer = noise(c, sec, w === 'hush' ? 0.004 : 0.002);
+    n.buffer = noise(c, sec, 0.004);
     ng.gain.setValueAtTime(0.0001, t0); ng.gain.exponentialRampToValueAtTime(1, t0 + 0.3);
     ng.gain.setValueAtTime(1, t0 + sec - 0.25); ng.gain.exponentialRampToValueAtTime(0.0001, t0 + sec);
     n.connect(ng); ng.connect(c.destination); n.start(t0); n.stop(t0 + sec);
     wakeSrc.push(n);
+    if (w === 'knock') {
+      // стук по глині: глухий низ і короткий дзвінкий верх, що швидко гаснуть. Перший будить колонку (його може й не
+      // бути чути), решта — «тук… тук-тук» перед самим Глеком
+      [[0.03, 0.8], [0.75, 1], [1.2, 0.85], [1.42, 1]].forEach(([at, vol]) => {
+        for (const [f, amp, dur] of [[233, 0.5, 0.2], [612, 0.22, 0.11], [1480, 0.1, 0.05]]) {
+          const o = c.createOscillator(), g = c.createGain(), t1 = t0 + at;
+          o.frequency.setValueAtTime(f * 1.12, t1); o.frequency.exponentialRampToValueAtTime(f, t1 + 0.03);
+          g.gain.setValueAtTime(0.0001, t1); g.gain.exponentialRampToValueAtTime(amp * vol, t1 + 0.004);
+          g.gain.exponentialRampToValueAtTime(0.0001, t1 + dur);
+          o.connect(g); g.connect(c.destination); o.start(t1); o.stop(t1 + dur + 0.02);
+          wakeSrc.push(o);
+        }
+      });
+    }
     if (w === 'chime') {
       // «дінь-дон» — мі і до, як оголошення на вокзалі; пізно, бо перші пів секунди колонка ще може спати
       [[659.25, 0.6], [523.25, 1.1]].forEach(([f, at]) => {
@@ -606,9 +611,8 @@
 
   const WAKE_NOTE = {
     off: 'Колонка чує все з першого складу — нічого не треба.',
-    keep: 'Поки табло відкрите, колонці йде нечутний шум — вона не засинає, і Глек звучить одразу. Трохи більше батареї.',
-    hush: 'Після 5 с тиші — 2 с ледь чутного шуму, а тоді Глек: колонка встигає прокинутись.',
-    chime: 'Після 5 с тиші — «дінь-дон», а за 2 с Глек: колонка прокидається на дзвіночку.',
+    knock: 'За 2 с до фрази — «тук… тук-тук» по глечику: колонка прокидається на ньому, і рахунок чути з першого складу.',
+    chime: 'За 2 с до фрази — «дінь-дон», а тоді Глек: колонка прокидається на дзвіночку.',
   };
   function glekSheet() {
     leaveFs();
@@ -632,7 +636,7 @@
     el.addEventListener('change', (e) => {
       const c = e.target.closest('[data-gk]'); if (!c) return;
       const k = c.dataset.gk, g = gset();
-      if (k === 'voice') { P.pref('voice', c.checked); paintVoice(); syncKeep(); if (c.checked) test(); draw(); return; }
+      if (k === 'voice') { P.pref('voice', c.checked); paintVoice(); if (c.checked) test(); draw(); return; }
       if (k === 'joke') { g.jokes = c.checked ? 1 : 0; save(g); return; }
       g.off = c.checked ? g.off.filter((x) => x !== k) : g.off.concat(k);
       save(g);
@@ -643,7 +647,7 @@
       const w = e.target.closest('[data-wake]');
       if (w) {
         // одразу й перевірка: чути, як звучить, а «тиша перед» — щоб шелест чи дзвіночок теж заграли
-        P.pref('wake', w.dataset.wake); lastSound = 0; syncKeep(); draw();
+        P.pref('wake', w.dataset.wake); lastSound = 0; draw();
         if (w.dataset.wake !== 'off') { ctx(); test(); }
         return;
       }
@@ -773,6 +777,7 @@
       + row('Взяли на своїй подачі', st.serve, pct) + row('Взяли на прийомі', st.recv, pct) + row('Найдовша серія', st.streak, num)
       + (m.rules.mode === 'match' ? row('Брейки', st.breaks, num) + row('Вирішальні очки', st.golden, num) : '')
       + '</tbody></table>' + heart(st.hr) + '</div>';
+    lines(box, st);
   }
 
   /// ⌚ Пульс із годинників гравців: середній, найвищий і калорії — хто найбільше вкалував
@@ -781,7 +786,15 @@
     return '<div class="bd-hr"><div class="muted small">❤️ Пульс за матч — з годинників</div>' + list.map((h) => '<div class="bd-hr-r">'
       + '<span class="tdot ' + (h.team === 1 ? 'b' : 'a') + '"></span><span class="bd-hr-n">' + esc(h.name) + '</span>'
       + '<span class="num">' + h.avg + ' <span class="muted small">сер.</span> · ' + h.max + ' <span class="muted small">макс.</span>'
-      + (h.kcal != null ? ' · ' + h.kcal + ' <span class="muted small">ккал</span>' : '') + '</span></div>').join('') + '</div>';
+      + (h.kcal != null ? ' · ' + h.kcal + ' <span class="muted small">ккал</span>' : '') + '</span></div>' + (h.line ? '<div class="bd-hr-c"></div>' : '')).join('') + '</div>';
+  }
+  /// Під кожним, у кого був годинник, — його лінія, а під нею очки: верхні риски — перша команда, нижні — друга
+  function lines(box, st) {
+    const has = (st.hr || []).filter((h) => h.line), at = box.querySelectorAll('.bd-hr-c');
+    has.forEach((h, i) => P.pulse(at[i], {
+      v: h.line.v, step: h.line.step, from: h.line.from, avg: h.avg, max: h.max, points: st.points || [], total: cur.rules.mode === 'points',
+      to: st.points && st.points.length ? st.points[st.points.length - 1].s : 0, label: 'Пульс за матч, ' + h.name + ': середній ' + h.avg + ', найвищий ' + h.max,
+    }));
   }
 
   async function openMatch(id) {
@@ -979,7 +992,6 @@
 
   // Браузер відпускає блокування екрана, коли сторінку сховали, — повертаємо, щойно знову видно
   document.addEventListener('visibilitychange', () => {
-    syncKeep();
     if (document.hidden || mode !== 'board' || !visible()) return;
     if (T.live()) P.wake(true); else holdWake();
   });
@@ -1001,17 +1013,17 @@
     mount(h) {
       host = h; host.addEventListener('click', onClick);
       // дотик — єдиний момент, коли браузер дозволяє звук: тоді й будимо WebAudio для колонки
-      host.addEventListener('pointerdown', () => { if (wakeMode() !== 'off' && P.pref('voice')) { ctx(); syncKeep(); } });
+      host.addEventListener('pointerdown', () => { if (wakeMode() !== 'off' && P.pref('voice')) ctx(); });
     },
     show(h, arg) {
       host = h;
       if (!arg || arg.startsWith('new')) {
-        mode = 'list'; clearInterval(tickT); syncKeep();
+        mode = 'list'; clearInterval(tickT);
         renderList(); loadLists();
         if (arg && arg.startsWith('new')) openNew(arg.startsWith('new:') ? arg.slice(4) : null);
       } else openMatch(arg);
     },
-    hide() { mode = 'list'; clearInterval(tickT); leaveFs(); P.wake(false); syncKeep(); },
+    hide() { mode = 'list'; clearInterval(tickT); leaveFs(); P.wake(false); },
   });
   // Позначка «скільки зараз на корті» — одразу, навіть якщо відкрили іншу вкладку
   setTimeout(loadLists, 0);

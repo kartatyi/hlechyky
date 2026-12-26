@@ -16,6 +16,15 @@ public sealed record PadelTourRef(string Id, int Round, int Court);
 /// <summary>Пульс гравця за матч — з годинника (PadelWatch.cs).</summary>
 public sealed record PadelHr(int Avg, int Max, int? Kcal, int Sec);
 
+/// <summary>Докуди дійшов годинник у цьому матчі: N — номер його останньої дії, J — відбиток рахунку одразу після неї.</summary>
+public sealed record PadelWatchMark(int N, string J);
+
+/// <summary>
+/// Дія з годинника: його короткий id, номер (росте, поки годинник живий), відбиток рахунку, від якого він рахував, і
+/// скільки секунд тому натиснули — без зв'язку дія чекає на годиннику.
+/// </summary>
+public sealed record PadelWatchOp(string Watch, int N, string? Base, int Ago);
+
 /// <summary>
 /// Що зробила остання дія: події, напис, що сказав Глек, хто. Parts — частини оголошення (кліпи шукаємо при показі);
 /// Say — одна фраза, як писали раніше (старі записи в базі).
@@ -52,6 +61,10 @@ public sealed class PadelMatchRec
     public string? EndedBy { get; set; }
     /// <summary>Пульс із годинника: pid → середній, найвищий, калорії, секунд виміру (старі матчі — null).</summary>
     public Dictionary<string, PadelHr>? Hr { get; set; }
+    /// <summary>Коли ліг кожен запис журналу, unix-секунди (для графіка пульсу); старі матчі — null.</summary>
+    public List<long>? At { get; set; }
+    /// <summary>Годинник → докуди він дійшов: повторно надіслана дія не ляже двічі.</summary>
+    public Dictionary<string, PadelWatchMark>? Ops { get; set; }
 
     [JsonIgnore] public PadelReplay R { get; set; } = null!;
     /// <summary>Хто зараз чекає кліпів останньої фрази: новий чекач гасить старого.</summary>
@@ -59,6 +72,23 @@ public sealed class PadelMatchRec
     [JsonIgnore] public string Key => "m" + Id;
 
     public void Replay() => R = PadelScore.Replay(Rules, First, Journal);
+
+    /// <summary>Дописати в журнал із часом. Матч, початий ще без часів, так і лишається без них.</summary>
+    public void Note(string entry, DateTimeOffset at)
+    {
+        if (Journal.Count == 0) At = [];
+        Journal.Add(entry);
+        At?.Add(at.ToUnixTimeSeconds());
+    }
+
+    public void Unnote()
+    {
+        Journal.RemoveAt(Journal.Count - 1);
+        if (At is { Count: > 0 }) At.RemoveAt(At.Count - 1);
+    }
+
+    /// <summary>Відбиток рахунку: лише очки й «завершено» — зміна подавача чи «Скільки?» його не міняють.</summary>
+    [JsonIgnore] public string Mark => PadelScore.VoiceId("m" + Id + ":" + string.Concat(Journal.Where(e => e is "0" or "1" or "f")))[..8];
 
     /// <summary>Чи це вже гра, а не випадковий тиць: хоч гейм, або ≥8 очок.</summary>
     public bool Counts => R.State.Log.Count >= 8 || R.State.TotalGames > 0 || R.State.Sets.Count > 0;
@@ -118,6 +148,8 @@ public sealed class PadelMatches
     long _next = 1;
 
     public IPadelTourLink? Link { get; set; }
+    /// <summary>Пульс із годинників по часу — для графіка в статистиці матчу.</summary>
+    public PadelPulse? Pulse { get; set; }
 
     public PadelMatches(Db db, PadelPlayers players, IPadelWire wire, IPadelVoice voice, IPadelAgenda agenda, IClock clock,
         PadelPing ping, IOptionsMonitor<PadelOptions> options, IOptionsMonitor<SiteOptions> site)
@@ -249,7 +281,11 @@ public sealed class PadelMatches
         return [.. ctl.Distinct(StringComparer.Ordinal)];
     }
 
-    public PadelReply Act(string id, PadelWho who, PadelActRequest b)
+    public const string Clash = "На табло вже інший рахунок";
+    /// <summary>«Скільки?», що чекало зв'язку довше, вже нікому не цікаве.</summary>
+    const int RecapStale = 20;
+
+    public PadelReply Act(string id, PadelWho who, PadelActRequest b, PadelWatchOp? op = null)
     {
         object view;
         PadelMatchRec m;
@@ -262,6 +298,16 @@ public sealed class PadelMatches
             // Дія по застарілому виду: не кладемо, а віддаємо свіжий — клієнт тихо його покаже
             if (b.Seq is { } seen && seen != m.Seq && b.A is "point" or "undo" or "serve")
                 return new(new { ok = false, message = Stale, match = View(m) }, Stale, 409);
+            var at = _clock.UtcNow;
+            if (op is not null)
+            {
+                var mark = m.Ops?.GetValueOrDefault(op.Watch);
+                if (mark is not null && mark.N >= op.N) return new(new { ok = true, match = (object?)null });   // уже лягло, відповідь загубилась
+                // Рахунок змінив хтось інший, поки дія чекала: годинник спершу спитає, чи додавати
+                if (b.A != "recap" && op.Base != m.Mark && mark?.J != m.Mark) return PadelReply.No(Clash, 409);
+                at -= TimeSpan.FromSeconds(Math.Clamp(op.Ago, 0, 6 * 3600));
+                if (b.A == "recap" && op.Ago > RecapStale) { Passed(m, op); return new(new { ok = true, match = (object?)null }); }
+            }
             var wasDone = m.Status == "done";
             var s = m.R.State;
             string[] events;
@@ -272,7 +318,7 @@ public sealed class PadelMatches
                 case "point":
                     if (b.T is not (0 or 1)) return PadelReply.No("Кому очко — 0 чи 1?");
                     if (m.Status != "live" || s.Over) return PadelReply.No("Матч уже скінчено");
-                    m.Journal.Add(b.T.Value.ToString(CultureInfo.InvariantCulture));
+                    m.Note(b.T.Value.ToString(CultureInfo.InvariantCulture), at);
                     m.Replay();
                     events = [.. m.R.LastEvents.Select(e => e.K)];
                     text = Describe(m, m.R.LastEvents, b.T.Value);
@@ -281,7 +327,7 @@ public sealed class PadelMatches
                 case "undo":
                     if (m.Status == "abandoned") return PadelReply.No("Матч скасовано");
                     if (m.Journal.Count == 0) return PadelReply.No("Нема що скасовувати");
-                    m.Journal.RemoveAt(m.Journal.Count - 1);
+                    m.Unnote();
                     m.Replay();
                     events = ["undo"];
                     text = "↶ Скасовано";
@@ -291,7 +337,7 @@ public sealed class PadelMatches
                     if (m.Status != "live") return PadelReply.No("Матч уже скінчено");
                     if (b.Slot is null || Array.IndexOf(PadelScore.Slots, b.Slot) < 0) return PadelReply.No("Невідомий гравець");
                     if (PadelScore.SetServer(s.Clone(), m.Rules, b.Slot) is { } why) return PadelReply.No(why);
-                    if (s.ServerSlot != b.Slot) m.Journal.Add("s:" + b.Slot);
+                    if (s.ServerSlot != b.Slot) m.Note("s:" + b.Slot, at);
                     m.Replay();
                     events = ["server"];
                     text = $"Подає {_players.Name(m.SlotPid(b.Slot))}";
@@ -299,7 +345,7 @@ public sealed class PadelMatches
                     break;
                 case "finish":
                     if (m.Status != "live") return PadelReply.No("Матч уже скінчено");
-                    if (!s.Over) m.Journal.Add("f");
+                    if (!s.Over) m.Note("f", at);
                     m.Replay();
                     events = ["match"];
                     text = m.R.State.Winner < 0 ? "🏁 Завершено — нічия" : $"🏁 Завершено — перемогли {Team(m, m.R.State.Winner)}";
@@ -336,12 +382,44 @@ public sealed class PadelMatches
             }
             finished = Settle(m, who.Name);
             reopened = wasDone && m.Status == "live";
+            if (op is not null) (m.Ops ??= [])[op.Watch] = new(op.N, m.Mark);
             Touch(m, events, text, say, who.Name);
             view = View(m);
         }
         After(m, view, finished);
         if (reopened && m.Tour is not null) Link?.Reopened(m);
         return new(new { ok = true, match = view });
+    }
+
+    /// <summary>Дія годинника відпрацьована, хоч рахунку й не змінила (матч скінчено, нема що скасовувати) — далі по черзі.</summary>
+    void Passed(PadelMatchRec m, PadelWatchOp op)
+    {
+        (m.Ops ??= [])[op.Watch] = new(op.N, m.Mark);
+        Save(m);
+    }
+
+    /// <summary>
+    /// Черга дій із годинника, по порядку. Кожна — окремий хід (розсилка, голос, турнір), і кожна позначена в матчі тим
+    /// самим записом у базу, що й рахунок, — тож скільки разів годинник її не надішле, ляже вона раз.
+    /// Clash — рахунок змінив хтось інший: нічого не кладемо, вирішує людина на годиннику.
+    /// </summary>
+    public (int Done, bool Clash, string? Message) Sync(string id, PadelWho who, IReadOnlyList<(PadelWatchOp Op, PadelActRequest Act)> ops)
+    {
+        var done = 0;
+        string? message = null;
+        foreach (var (op, act) in ops)
+        {
+            var r = Act(id, who, act, op);
+            if (r.Error is not null)
+            {
+                if (r.Status == 409) return (done, true, null);
+                message = r.Error;
+                lock (_lock)
+                    if (ParseId(id) is { } n && _all.TryGetValue(n, out var m) && r.Status == 400) Passed(m, op);
+            }
+            done = op.N;
+        }
+        return (done, false, message);
     }
 
     public const string Stale = "Рахунок уже змінився";
@@ -359,7 +437,8 @@ public sealed class PadelMatches
     bool Settle(PadelMatchRec m, string by)
     {
         var s = m.R.State;
-        if (m.StartedAt is null && s.Log.Count > 0) m.StartedAt = _clock.UtcNow;
+        if (m.StartedAt is null && s.Log.Count > 0)
+            m.StartedAt = m.At is { Count: > 0 } at && at.Count == m.Journal.Count ? DateTimeOffset.FromUnixTimeSeconds(at[m.Journal.FindIndex(e => e is "0" or "1")]) : _clock.UtcNow;
         if (m.Status == "live" && s.Over)
         {
             m.Status = "done";
@@ -605,9 +684,28 @@ public sealed class PadelMatches
                 {
                     pid = kv.Key, name = _players.Name(kv.Key), team = TeamOfPid(m, kv.Key),
                     avg = kv.Value.Avg, max = kv.Value.Max, kcal = kv.Value.Kcal, sec = kv.Value.Sec,
+                    line = Line(m, kv.Key),
                 }),
+                points = Points(m),
             };
         }
+    }
+
+    /// <summary>Лінія пульсу від першого очка до кінця: from — секунд від початку, step — крок, v — удари (null — провал зв'язку з рукою).</summary>
+    object? Line(PadelMatchRec m, string pid)
+    {
+        if (Pulse is null || m.StartedAt is not { } a) return null;
+        var line = Pulse.Line(pid, a, m.EndedAt ?? _clock.UtcNow);
+        return line is null ? null : new { from = (int)(line.From - a).TotalSeconds, step = PadelPulse.Step, v = line.V };
+    }
+
+    /// <summary>Очки матчу по часу: s — секунд від початку, t — чиє. Нема часів (старий матч) — null.</summary>
+    static object? Points(PadelMatchRec m)
+    {
+        if (m.At is null || m.At.Count != m.Journal.Count || m.StartedAt is not { } a) return null;
+        var t0 = a.ToUnixTimeSeconds();
+        return m.Journal.Zip(m.At).Where(x => x.First is "0" or "1")
+            .Select(x => new { s = (int)Math.Max(0, x.Second - t0), t = x.First[0] - '0' }).ToArray();
     }
 
     public IReadOnlyList<object> Live()
@@ -695,6 +793,26 @@ public sealed class PadelMatches
         return -1;
     }
 
+    /// <summary>Матчі гравця, що йшли в цьому проміжку, — за часом; рахунок із його боку.</summary>
+    public IReadOnlyList<PadelPlayed> Played(string pid, DateTimeOffset from, DateTimeOffset to)
+    {
+        lock (_lock)
+        {
+            var list = new List<PadelPlayed>();
+            foreach (var m in _all.Values.Where(x => x.Status is "live" or "done" && x.StartedAt is { } a && a <= to && (x.EndedAt ?? to) >= from))
+            {
+                var t = TeamOfPid(m, pid);
+                if (t < 0) continue;
+                var s = m.R.State;
+                var score = m.Rules.Points ? $"{s.Pts[t]}:{s.Pts[1 - t]}"
+                    : string.Join(" ", s.Sets.Select(x => $"{x.G[t]}:{x.G[1 - t]}").Append(s.Over ? "" : $"{s.Games[t]}:{s.Games[1 - t]}")).Trim();
+                list.Add(new(m.Key, m.StartedAt!.Value, m.EndedAt ?? to, score, !s.Over || s.Winner < 0 ? 0 : s.Winner == t ? 1 : -1,
+                    m.Hr?.GetValueOrDefault(pid)?.Kcal));
+            }
+            return [.. list.OrderBy(x => x.From)];
+        }
+    }
+
     /// <summary>
     /// Матч для годинника: живий, де ти граєш (найсвіжіший), інакше живий, яким ти керуєш (організатор турніру),
     /// інакше щойно скінчений твій — показати результат, поки турнір не відкриє наступний. Нема — null.
@@ -719,6 +837,9 @@ public sealed class PadelMatches
         lock (_lock) return ParseId(id) is { } n && _all.TryGetValue(n, out var m) ? WatchView(m, pid) : null;
     }
 
+    /// <summary>Ім'я, що влізе на годинник.</summary>
+    public static string Short(string n) => n.Length <= 10 ? n : n[..9] + "…";
+
     /// <summary>Короткий вид для годинника: відповідь іде через телефон, тож лише те, що він малює.</summary>
     object WatchView(PadelMatchRec m, string pid)
     {
@@ -726,7 +847,6 @@ public sealed class PadelMatches
         var r = m.Rules;
         var live = m.Status == "live" && !s.Over;
         var hint = live ? PadelScore.Hint(s, r) : null;
-        static string Short(string n) => n.Length <= 10 ? n : n[..9] + "…";
         return new
         {
             id = m.Key,
@@ -747,8 +867,23 @@ public sealed class PadelMatches
             ev = m.Last?.Events ?? [],
             txt = m.Last?.Text,
             court = m.Tour?.Court,
+            j = m.Mark,
+            r = new { m = r.Points ? 1 : 0, d = r.Deuce, s = r.Sets, to = r.SetTo, n = r.Total },
+            x = Raw(s),
+            u = Before(m) is { } b ? Raw(b) : null,
         };
     }
+
+    /// <summary>Сирий стан для рушія на годиннику (watch/padelnia/source/PadelScore.mc) — той рахує далі без зв'язку.</summary>
+    static object Raw(PadelState s) => new
+    {
+        p = s.Pts, g = s.Games, w = s.Won, s = s.Sets.Select(x => x.G).ToArray(), tb = s.Tb, to = s.TbTo, sb = s.SuperTb, d = s.Deuces,
+        o = s.Order, v = s.Srv, v0 = s.TbSrv0, over = s.Over, win = s.Winner,
+    };
+
+    /// <summary>Стан до останнього запису — щоб «скасувати» на годиннику теж було видно одразу.</summary>
+    static PadelState? Before(PadelMatchRec m) =>
+        m.Journal.Count == 0 ? null : PadelScore.Replay(m.Rules, m.First, m.Journal.Take(m.Journal.Count - 1)).State;
 
     /// <summary>Пульс із годинника: лише гравець цього матчу, кожен новий замір замінює попередній.</summary>
     public PadelReply Heart(string id, string pid, int avg, int max, int? kcal, int sec)

@@ -1,0 +1,25 @@
+/* Графік пульсу (pulse.js): лінія одна, тож колір — лише її; текст завжди кольором тексту. */
+.pls { position: relative; --pls: #e8776e; }
+.pls-svg { display: block; max-width: 100%; touch-action: pan-y; cursor: crosshair; border-radius: 8px; }
+.pls-svg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pls-svg:focus:not(:focus-visible) { outline: none; }
+.pls-g { stroke: var(--line); stroke-width: 1; }
+.pls-t { fill: var(--muted); font: 11.5px var(--font); font-variant-numeric: tabular-nums; }
+.pls-t.s { fill: var(--text); font-weight: 700; }
+.pls-l { fill: none; stroke: var(--pls); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.pls-a { fill: var(--pls); opacity: .1; }
+.pls-dot { fill: var(--pls); }
+.pls-top { fill: var(--pls); stroke: var(--panel); stroke-width: 2; }
+.pls-avg { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.pls-band { fill: var(--panel3); opacity: .55; }
+.pls-p.a { fill: var(--ta); } .pls-p.b { fill: var(--tb); }
+.pls-x { stroke: var(--muted); stroke-width: 1; pointer-events: none; }
+.pls-tip { position: absolute; top: 0; display: flex; align-items: baseline; gap: 6px; padding: 3px 9px; border-radius: 8px; white-space: nowrap;
+  background: var(--bg); box-shadow: 0 0 0 1px var(--line); font-size: 12.5px; color: var(--muted); pointer-events: none; font-variant-numeric: tabular-nums; }
+.pls-tip b { color: var(--text); font-size: 15px; }
+.pls-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pls-h b { text-align: center; }
+.pls-sum { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 6px 0 8px; color: var(--muted); font-size: 13px; }
+.pls-sum b { color: var(--text); font-size: 17px; }
+.pls-ms { margin-top: 8px; display: grid; }
+.pls-ms a { display: flex; align-items: center; gap: 10px; padding: 8px 2px; border-top: 1px solid var(--line); color: var(--text); text-decoration: none; font-size: 14px; }

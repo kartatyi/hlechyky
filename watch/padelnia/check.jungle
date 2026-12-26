@@ -1,0 +1,3 @@
+# Звірка рушія рахунку з серверним (watch/README.md, «Звірка рушія»): друкує PASS або перше розходження.
+project.manifest = manifest-check.xml
+base.sourcePath = source;source-sim;source-check

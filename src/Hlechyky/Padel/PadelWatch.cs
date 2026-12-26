@@ -9,6 +9,13 @@ public sealed record PadelWatchClaim(string? Code);
 public sealed record PadelWatchUnlink(string? Id);
 public sealed record PadelWatchAct(string? Id, string? A, int? T, int? Seq);
 public sealed record PadelWatchHr(string? Id, int Avg, int Max, int? Kcal, int Sec);
+/// <summary>
+/// Усе одним запитом — менше стояти в черзі до телефона. Id — матч, Base — відбиток рахунку, від якого годинник рахував
+/// (<c>j</c> з виду), Ops — черга дій «5p0@12 6u@3 7r@0»: номер, p0/p1 — очко, u — скасувати, r — «Скільки?», @ — секунд тому.
+/// T — відбиток пар, які годинник уже має: ті самі вдруге не шлемо. H — пульс за матч «m41,145,155,25,189»: матч, середній,
+/// найвищий, ккал (можна порожньо), секунд. P — заміри пульсу через кому (крок 10 с, 0 — нема), Pa — скільки секунд тому останній.
+/// </summary>
+public sealed record PadelWatchSync(string? Id, string? Base, string? Ops, string? H, string? P, int? Pa, string? T = null);
 
 /// <summary>
 /// ⌚ Годинник на корті (Garmin Connect IQ): очко, скасувати, «Скільки?» і пульс за матч — без телефона в руках.
@@ -16,7 +23,7 @@ public sealed record PadelWatchHr(string? Id, int Avg, int Max, int? Kcal, int S
 /// (<see cref="Claim"/>), і ключ годинника стає ключем цього акаунта. У базі — лише SHA-256 ключа.
 /// Годинник ходить через телефон (Garmin Connect), тож відповіді короткі (<see cref="PadelMatches.WatchView(string)"/>).
 /// </summary>
-public sealed class PadelWatches
+public sealed partial class PadelWatches
 {
     const string Schema = """
         CREATE TABLE IF NOT EXISTS padel_watches(
@@ -178,6 +185,46 @@ public sealed class PadelWatches
         }
     }
 
+    /// <summary>Черга дій із рядка; незрозуміле пропускаємо, номери мають рости.</summary>
+    public static List<(PadelWatchOp Op, PadelActRequest Act)> Ops(string watch, string? mark, string? text)
+    {
+        var list = new List<(PadelWatchOp, PadelActRequest)>();
+        foreach (var part in (text ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(200))
+        {
+            var x = OpText().Match(part);
+            if (!x.Success || !int.TryParse(x.Groups[1].Value, out var n) || !int.TryParse(x.Groups[3].Value, out var ago)) continue;
+            if (list.Count > 0 && list[^1].Item1.N >= n) continue;
+            var (a, t) = x.Groups[2].Value switch { "p0" => ("point", 0), "p1" => ("point", 1), "u" => ("undo", (int?)null), _ => ("recap", null) };
+            list.Add((new(watch, n, mark, ago), new(a, t, null, null)));
+        }
+        return list;
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex("^([0-9]{1,9})(p0|p1|u|r)@([0-9]{1,6})$")]
+    private static partial System.Text.RegularExpressions.Regex OpText();
+
+    /// <summary>Обмін із годинником: спершу його дії й пульс, тоді — що тепер на табло.</summary>
+    public PadelReply Sync(string? key, PadelWatchSync b, PadelMatches matches, PadelPulse pulse, PadelTours tours)
+    {
+        if (Who(key) is not { } pid) return PadelReply.No("Годинник не прив'язаний", 401);
+        var name = _players.Name(pid);
+        var (done, clash, message) = (0, false, (string?)null);
+        if (b.Id is { } id)
+        {
+            var ops = Ops(ShortId(Hash(key!)), b.Base, b.Ops);
+            if (ops.Count > 0) (done, clash, message) = matches.Sync(id, new PadelWho(pid, name, false), ops);
+        }
+        if (b.P is { Length: > 0 and < 20_000 } p)
+            pulse.Add(pid, [.. p.Split(',').Select(x => int.TryParse(x, out var v) ? v : 0)], b.Pa ?? 0);
+        if (b.H?.Split(',') is { Length: 5 } h && int.TryParse(h[1], out var avg) && int.TryParse(h[2], out var max) && int.TryParse(h[4], out var sec))
+            matches.Heart(h[0], pid, avg, max, int.TryParse(h[3], out var kcal) ? kcal : null, sec);
+        // спершу матч, про який питали: щойно скінчений годинник має показати сам, а не перестрибнути на інший
+        var view = b.Id is { } own && (clash || done > 0) ? matches.WatchView(own, pid) : matches.WatchView(pid);
+        var pairs = tours.WatchPairs(pid);
+        var th = pairs is null ? "" : PadelScore.VoiceId(PadelJson.Write(pairs))[..8];
+        return new(new { name, done, clash, message, match = view, th, tour = th == b.T ? null : pairs });
+    }
+
     // ------------------------------------------------------------------ API
 
     public static void Map(RouteGroupBuilder api)
@@ -202,7 +249,11 @@ public sealed class PadelWatches
         api.MapPost("/watch/hr", (HttpContext c, PadelWatchHr b, PadelWatches w, PadelMatches m) =>
             w.Who(Key(c)) is { } pid ? m.Heart(b.Id ?? "", pid, b.Avg, b.Max, b.Kcal, b.Sec).Http() : Nobody());
 
+        api.MapPost("/watch/sync", (HttpContext c, PadelWatchSync b, PadelWatches w, PadelMatches m, PadelPulse p, PadelTours t) => w.Sync(Key(c), b, m, p, t).Http());
+
         // сайт
+        api.MapGet("/pulse", (HttpContext c, string? day, PadelPulse p) =>
+            Pid.Of(c) is { } pid && Pid.IsUser(pid) ? Results.Json(new { evening = p.Evening(pid, day) }) : PadelSetup.Fail("Лише акаунти", 403));
         api.MapPost("/watch/claim", (HttpContext c, PadelWatchClaim b, PadelWatches w) => w.Claim(Pid.Of(c), b.Code).Http());
         api.MapGet("/watch/list", (HttpContext c, PadelWatches w) =>
             Pid.Of(c) is { } pid ? Results.Json(new { watches = w.List(pid) }) : PadelSetup.Fail("Лише акаунти", 403));

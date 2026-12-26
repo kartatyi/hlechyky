@@ -238,7 +238,14 @@
       + '<form class="me-wform"><input class="inp num me-wcode" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="Код із годинника" aria-label="Код із годинника">'
       + '<button class="btn pri" type="submit">Прив\'язати</button></form>'
       + '<div class="muted small">Відкрий «Падельню» на годиннику Garmin — він покаже 6 цифр. Тоді годинник сам знаходить твій матч: '
-      + 'тиць ліворуч — очко вам, праворуч — їм, свайп униз — скасувати, а пульс за матч піде в статистику.</div>';
+      + 'верх екрана й верхня кнопка — очко вам, низ і нижня кнопка — їм, свайп униз — скасувати, свайп убік — пари турніру. '
+      + 'Без зв\'язку годинник рахує сам, а очки дійдуть, щойно телефон озветься. Пульс за матч піде в статистику.</div>';
+  }
+
+  /// ❤️ Пульс за вечір — бачу лише я; годинника не було — розділу нема
+  async function paintPulse() {
+    const box = host && host.querySelector('.me-pulse'); if (!box) return;
+    box.hidden = !(await P.pulseEvening(box.querySelector('.card')));
   }
 
   function renderProfile() {
@@ -258,6 +265,7 @@
       el.innerHTML = '<div class="me-prof"></div>'
         + '<h3 class="pf-h3">💳 Мої банки</h3><div class="card me-bcard"><div class="me-banks stack"></div></div>'
         + '<h3 class="pf-h3">⌚ Годинник на корті</h3><div class="card"><div class="me-watches stack"></div></div>'
+        + '<div class="me-pulse" hidden><h3 class="pf-h3">❤️ Пульс за вечір <span class="small">— бачиш лише ти</span></h3><div class="card"></div></div>'
         + '<div class="me-gcard" hidden><h3 class="pf-h3">🙋 Це був я</h3><div class="card"><div class="muted small" style="margin-bottom:8px">Грав гостем, поки не мав акаунта? '
         + 'Прив\'яжи — і вся історія переїде до тебе.</div><div class="me-guests stack"></div></div></div>'
         + '<div class="muted small me-foot">Ти — <b>' + esc(P.me.nick) + '</b>. Вийти чи змінити акаунт — <a href="/">на головній</a>.</div>';
@@ -291,7 +299,7 @@
     },
     show() {
       if (!P.me.account) return;
-      renderProfile(); loadBanks(); paintGuests(true); paintWatches();
+      renderProfile(); loadBanks(); paintGuests(true); paintWatches(); paintPulse();
     },
   });
 })();

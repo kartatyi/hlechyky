@@ -751,6 +751,36 @@ public sealed class PadelTours : IPadelTourLink
         };
     }
 
+    /// <summary>
+    /// Пари для годинника, щоб не ходити до телефона: раунд, що йде, і наступний (null — ще не складено: мексикано чекає
+    /// рахунку). Живий турнір, де ти граєш, інакше — який ти ведеш. me — моя команда (-1 — не мій матч), k — корт.
+    /// </summary>
+    public object? WatchPairs(string pid)
+    {
+        lock (_lock)
+        {
+            var live = _all.Values.Where(t => t.Status == "live").OrderByDescending(t => t.CreatedAt).ToList();
+            var t = live.FirstOrDefault(t => t.Players.Any(p => p == pid || _players.Canon(p) == pid)) ?? live.FirstOrDefault(t => t.OrgPid == pid);
+            if (t is null) return null;
+            var i = t.Rounds.FindIndex(r => !r.Done);
+            object? Round(int k)
+            {
+                if (k < 0 || k >= t.Rounds.Count || !t.Rounds[k].Ready) return null;
+                var r = t.Rounds[k];
+                int Mine(PadelTMatch m) => m.A.Any(Me) ? 0 : m.B.Any(Me) ? 1 : -1;
+                bool Me(string p) => p == pid || _players.Canon(p) == pid;
+                string[] Names(string[] side) => [.. side.Select(p => PadelMatches.Short(_players.Name(p)))];
+                return new
+                {
+                    n = r.N,
+                    m = r.Matches.Select(m => new { k = m.Court, a = Names(m.A), b = Names(m.B), me = Mine(m), s = m.Scored ? $"{m.Sa}:{m.Sb}" : null }).ToArray(),
+                    sit = r.Sit.Select(p => PadelMatches.Short(_players.Name(p))).ToArray(), rest = r.Sit.Any(Me),
+                };
+            }
+            return new { of = t.Rounds.Count, cur = Round(i), nxt = i < 0 ? null : Round(i + 1) };
+        }
+    }
+
     object Short(PadelTourRec t)
     {
         var top = Table(t, t.Rounds.Count).FirstOrDefault(r => r.Pl > 0);
